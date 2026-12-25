@@ -23,6 +23,11 @@
 
 - Keep changes minimal, focused, and accompanied by unit or integration tests.
 - Maintain English and German UI translations (`apps/desktop/src/i18n/`) and readable System/Dark/Light themes.
+- **Keep `README.md`, `ROADMAP.md`, `CHANGELOG.md`, and visual media (`docs/media/`) up to date** whenever user-facing features or the desktop UI change. Regenerate screenshots and the demo GIF after UI changes with:
+  ```bash
+  npm --prefix apps/desktop run build
+  python3 scripts/capture-docs-media.py
+  ```
 - Before finishing a change, run:
   - `cargo test --workspace`
   - `cargo clippy --workspace --all-targets -- -D warnings`

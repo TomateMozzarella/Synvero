@@ -24,45 +24,32 @@
 - Daily rotating file logging (`tracing-appender`), panic crash reports (`logs/crash-*.log`), diagnostics viewer, and Homelab `ntfy` notifications
 - Main-only CI pipeline with automatic `CHANGELOG.md`-backed GitHub Releases on `[release]` commits
 
-## v0.4.0 — Two-Way Sync & Conflict Center (Current)
+## v0.4.0 — Two-Way Sync & Conflict Center (Done)
 - 3-way merge planner (`SyncMode::TwoWay`) using the SQLite baseline to propagate changes and deletions safely in both directions
 - Configurable per-job conflict policies (`Manual`, `KeepNewest`, `KeepSource`, `KeepTarget`, `KeepBoth`)
 - Persistent SQLite `conflicts` table and dedicated Conflict Center UI with one-click resolution (*Keep Source* / *Keep Target* / *Keep Both*)
 
-## v0.5.0 — Redesign, UX Polish, Notifications, Installer & Quality-of-Life
-- **Brand & Icons:**
-  - Redesigned modern Synvero logo (SVG + high-res PNGs + multi-size BMP/PNG Windows `.ico` for `16..256px` so `.exe`, Taskbar, Tray, and Installer all display the icon crisply).
-- **UI & Layout Redesign:**
-  - Zero layout shifts when switching English ↔ German (fixed containers, no unintended line wraps).
-  - Clean, scrollbar-free main screens (thin Windows-11-style scrollbars only inside large lists like Preview/Logs).
-  - Settings organized into clean tabs (**General**, **Notifications**, **Backup & Import**, **Diagnostics**).
-  - Modern Windows-11-style **Toggle Switches** replacing checkboxes everywhere.
-  - Simpler, more intuitive **Create Sync Job** wizard with visual mode cards, embedded **inline Folder Explorer / Quick-Picker** (drives, user folders, recent NAS paths + optional OS dialog), automatic target-marker setup with plain-language explanation, and collapsible Advanced options.
-- **Notifications & Update Checker:**
-  - **GitHub Update Checker** against `TomateMozzarella/Synvero` releases with in-app notification & changelog link.
-  - Multi-provider notifications: **Windows Toasts**, **ntfy**, **Gotify**, **Webhooks** (Discord/Slack/Home Assistant/Custom), and **Email (SMTP)** (passwords stored securely in OS Credential Manager, never in `config.toml`).
-  - Granular notification triggers (errors, target offline/reconnected, conflicts, deletion guard, completed syncs, updates).
-- **Live Sync, Reliability & Everyday Tools:**
-  - **Live Sync Progress & Cancel:** Progress bar, active file, throughput (MB/s), ETA, and graceful cancel button.
-  - **Single-Instance Lock:** Re-launching `synvero.exe` focuses the running tray instance instead of opening a second window.
-  - **In-App Version Browser:** Browse `.synvero-versions/` and restore any archived file with one click.
-  - **Selective Export & Import:** Export/import all settings + jobs, jobs only, or settings only with preview.
-  - **Explorer Shortcuts, Activity Filtering & First-Run Onboarding.**
-- **Upgraded Windows NSIS Setup Installer:**
-  - Custom Synvero installer branding (icon, header, sidebar).
-  - Automatically stops a running `synvero.exe` (including in System Tray) before upgrade/uninstall.
-  - Preserves user data on upgrades and lets the user choose whether to keep or delete app data on uninstall.
+## v0.5.0 & v0.5.1 — Redesign, Notifications, Installer & Micro-Interactions (Current)
+- **Brand & Icons:** Frosted sky-blue & matte charcoal sync-arrows logo, full 10-size Windows `.ico` (`16..256px`), and branded NSIS installer artwork.
+- **UI & Micro-Interactions Polish:** Sky-Blue + Slate-Charcoal palette, layout-stable English/German UI, 4-tab Settings, Windows-11 Toggle Switches with Toggle Squash, Tab Pill Glide, Hold-to-Confirm destructive actions, Origin-Aware Job Action Menu, Button-to-Progress live morph, Skeleton Handoff, and Expandable Search (`prefers-reduced-motion` aware).
+- **Notifications & Update Checker:** GitHub Release update checker + Windows Desktop Toasts, `ntfy`, Gotify, Webhooks (JSON/Discord/Slack), and SMTP Email with OS Credential Manager storage.
+- **Everyday Reliability:** Live sync progress (`MB/s`, `ETA`) & cancel, single-instance lock, In-App Version Browser, Inline Folder Explorer in Job Wizard, selective TOML export/import, first-run onboarding, and upgraded NSIS installer (auto-closes running tray app, preserves data on upgrade).
 
-## v0.6.0 — Smart Rename/Move Detection & Native Windows Hardware Events
-- **Rename & Move Detection:** Detect renamed/moved files and large directories via File-ID/size/mtime/hash heuristics so targets rename in place instead of delete + re-copy.
-- **Native Windows USB, Standby & Network Events:** Immediate reconnect triggers on `WM_DEVICECHANGE` (USB arrival), `PBT_APMRESUMEAUTOMATIC` (wake from sleep), and IP interface changes.
+## v0.6.0 — Flexible Scheduling, System Triggers, Rename Detection & Undo
+- **Calendar Schedules & Smart Triggers:**
+  - Flexible calendar scheduling: daily at `HH:MM`, specific weekdays (e.g. Mon–Fri), or specific days of the month (e.g. 1st & 15th).
+  - System & power triggers: run on **login**, **standby resume** (`PBT_APMRESUMEAUTOMATIC`), **workstation lock**, **system idle** (after X minutes), or **USB drive arrival** (`WM_DEVICECHANGE`) — with optional delay when CPU load is high or on battery power.
+  - **App-Exit Trigger:** Automatically start a sync as soon as a specified application closes (e.g. Thunderbird, KeePass, Lightroom) to cleanly sync otherwise locked files.
 - **USB Volume-GUID Binding:** Track external backup drives by Volume-GUID / serial number so changing drive letters (`E:` → `F:`) never breaks a job.
-- **Custom Sync Rules:** Fine-grained per-event rules (source-only, target-only, modified, deleted, conflict).
+- **Rename & Move Detection:** Detect renamed/moved files and large directories via File-ID/size/mtime/hash heuristics so targets rename in place instead of delete + re-copy.
+- **1-Click Run Undo & Per-File Preview Selection:** Undo a completed sync run (or individual files) using `.synvero-versions/` + SQLite run history; selectively skip or execute individual files directly inside the Preview drawer.
+- **Pre- & Post-Sync Actions (Hooks):** Optional **Wake-on-LAN (WoL)** magic packet before syncing to a sleeping NAS, plus optional pre/post scripts or commands (separate hooks for success vs. error).
 
-## v0.7.0 — Dedicated Headless Background Daemon (`synvero-daemon`)
-- Split background runtime into a standalone `synvero-daemon` binary communicating over per-user Windows Named Pipes / Linux Unix Sockets.
-- True 0 MB WebView2 RAM when the desktop window is closed (~10–20 MB background footprint).
-- Optional Windows Service mode for **VSS (Volume Shadow Copy)** support to copy persistently locked files (e.g., Outlook PST, open databases).
+## v0.7.0 — Multi-Target Jobs, Custom Rules & Headless Daemon (`synvero-daemon`)
+- **Multi-Target Jobs (1 Source → 2–3 Targets):** Mirror/update one source folder simultaneously to a local NAS and an external USB drive within a single job definition.
+- **Custom Sync Rules:** Fine-grained per-event rules (source-only, target-only, modified, deleted, conflict).
+- **Dedicated Headless Background Daemon (`synvero-daemon`):** Split background runtime into a standalone daemon over per-user Named Pipes / Unix Sockets for true 0 MB WebView2 RAM when the window is closed (~10–20 MB background footprint).
+- **Optional Windows Service + VSS (Volume Shadow Copy):** Copy persistently locked files (e.g., Outlook PST, live databases) when running as an opt-in Windows Service.
 
 ## v0.8.0 – v1.0.0 — Scale, Linux Packages & Remote Endpoints
 - Large directory benchmarks (500k–1M+ files) and incremental scanning optimizations.
