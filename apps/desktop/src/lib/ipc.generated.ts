@@ -11,7 +11,27 @@ export type FilterConfig = { include_globs: Array<string>, exclude_globs: Array<
 
 export type DeletionGuardConfig = { enabled: boolean, max_delete_count: number, max_delete_percent: number, };
 
-export type JobConfig = { id: string, name: string, source: EndpointConfig, target: EndpointConfig, mode: SyncMode, compare_method: CompareMethod, filters: FilterConfig, deletion_guard: DeletionGuardConfig, 
+export type DeletionPolicy = { "policy": "permanent" } | { "policy": "recycle_bin" } | { "policy": "versioning", folder_name: string, max_versions: number, max_age_days: number, };
+
+export type TransferConfig = { 
+/**
+ * Number of parallel file transfer workers (1..=16).
+ */
+concurrency: number, 
+/**
+ * Optional global bandwidth cap in KB/s (null = unlimited).
+ */
+bandwidth_limit_kbps: number | null, 
+/**
+ * Number of automatic retries when a file is locked or temporarily busy.
+ */
+max_retries: number, 
+/**
+ * Base delay in milliseconds before retrying a locked file (uses exponential backoff).
+ */
+retry_delay_ms: number, };
+
+export type JobConfig = { id: string, name: string, source: EndpointConfig, target: EndpointConfig, mode: SyncMode, compare_method: CompareMethod, filters: FilterConfig, deletion_guard: DeletionGuardConfig, deletion_policy: DeletionPolicy, transfer: TransferConfig, 
 /**
  * Timestamp comparison tolerance in seconds (default 2s for FAT32/exFAT/SMB).
  */

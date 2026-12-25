@@ -1,6 +1,6 @@
 # Synvero Roadmap
 
-## v0.1.0 — Foundation & First Safe Sync (Current)
+## v0.1.0 — Foundation & First Safe Sync (Done)
 - Modular Cargo workspace (`core`, `storage`, `state`, `engine`, `cli`, `desktop`, `xtask`)
 - Portable (`portable.mode`) and Installed Windows path resolution
 - SQLite WAL database with baseline table and run history
@@ -10,11 +10,12 @@
 - Tauri 2 + React + TypeScript desktop UI (Dashboard, 4-step Job Wizard, Dry-Run Preview, Activity History, Settings, DE/EN, Dark/Light/System)
 - Automated Windows & Linux CI building NSIS `.exe` installer and Portable `.zip`
 
-## v0.2.0 — Versioning, Concurrency & Polish
-- Recycle Bin & retention-based file versioning for overwritten/deleted files
-- Parallel file transfer worker pool with configurable bandwidth throttling
-- Per-file locked-file retry queue and granular error reporting
-- Config import/export & virtualized preview table for 100k+ files
+## v0.2.0 — Versioning, Concurrency & Polish (Current)
+- Recycle Bin (`trash`) & retention-based file versioning (`.synvero-versions`, max versions & max age days) for overwritten/deleted files
+- Parallel file transfer worker pool (`1–16` workers) with shared configurable bandwidth throttling
+- Per-file locked-file retry with exponential backoff and granular partial-failure reporting
+- Validated TOML config import/export (CLI & Settings UI) and virtualized preview list with search & action filters
+- Automatic GitHub Release publishing for `v*` tags (direct `.exe` and Portable `.zip` downloads)
 
 ## v0.3.0 — Real-Time Daemon, NAS Reconnect & System Tray
 - Dedicated `synvero-daemon` background process (~10–25 MB RAM) + Named Pipe IPC

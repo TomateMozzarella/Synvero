@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 
 use serde::{Deserialize, Serialize};
-use synvero_core::{FileEntry, PathError, PathFilter, ProbeStatus};
+use synvero_core::{DeletionPolicy, FileEntry, PathError, PathFilter, ProbeStatus};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -17,6 +17,8 @@ pub enum StorageError {
     InvalidPath(#[from] PathError),
     #[error("marker serialization error: {0}")]
     MarkerFormat(#[from] serde_json::Error),
+    #[error("recycle bin error at '{path}': {message}")]
+    Trash { path: String, message: String },
     #[error("entry not found: {0}")]
     NotFound(String),
 }
@@ -55,6 +57,28 @@ pub trait Endpoint: Send + Sync {
         modified_ms: i64,
     ) -> Result<u64, StorageError>;
 
-    /// Deletes a file at `relative_path`.
+    /// Preserves an existing file before overwriting according to `policy`.
+    fn archive_before_overwrite(
+        &self,
+        relative_path: &str,
+        policy: &DeletionPolicy,
+    ) -> Result<(), StorageError>;
+
+    /// Deletes a file at `relative_path` permanently.
     fn delete_file(&self, relative_path: &str) -> Result<(), StorageError>;
+
+    /// Deletes a file at `relative_path` applying `policy` (Permanent, RecycleBin, or Versioning).
+    fn delete_with_policy(
+        &self,
+        relative_path: &str,
+        policy: &DeletionPolicy,
+    ) -> Result<(), StorageError> {
+        match policy {
+            DeletionPolicy::Permanent => self.delete_file(relative_path),
+            DeletionPolicy::RecycleBin | DeletionPolicy::Versioning { .. } => {
+                self.archive_before_overwrite(relative_path, policy)?;
+                self.delete_file(relative_path)
+            }
+        }
+    }
 }

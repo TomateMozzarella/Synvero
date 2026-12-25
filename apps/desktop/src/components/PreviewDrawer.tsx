@@ -1,6 +1,6 @@
-import { useState } from "react";
-import { AlertTriangle, CheckCircle2, Play, X } from "lucide-react";
-import type { LanguagePreference, SyncPlan } from "../lib/ipc.generated";
+import { useMemo, useState } from "react";
+import { AlertTriangle, CheckCircle2, Play, Search, X } from "lucide-react";
+import type { ActionKind, LanguagePreference, SyncPlan } from "../lib/ipc.generated";
 import { formatBytes } from "../lib/api";
 import { getTranslations } from "../i18n/translations";
 
@@ -13,6 +13,19 @@ interface Props {
   onExecute: (allowGuardedDeletions: boolean) => Promise<void>;
 }
 
+type ActionFilter = "all" | "copy" | "update" | "delete";
+
+const ROW_HEIGHT = 52;
+const VIEWPORT_HEIGHT = 420;
+const OVERSCAN = 8;
+
+function matchesFilter(action: ActionKind, filter: ActionFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "copy") return action === "copy_to_target" || action === "copy_to_source";
+  if (filter === "update") return action === "update_target" || action === "update_source";
+  return action === "delete_from_target";
+}
+
 export function PreviewDrawer({
   language,
   jobName,
@@ -23,6 +36,26 @@ export function PreviewDrawer({
 }: Props) {
   const t = getTranslations(language);
   const [confirmSafety, setConfirmSafety] = useState(false);
+  const [actionFilter, setActionFilter] = useState<ActionFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [scrollTop, setScrollTop] = useState(0);
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return plan.items.filter((item) => {
+      if (!matchesFilter(item.action, actionFilter)) return false;
+      if (q && !item.relative_path.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [plan.items, actionFilter, searchQuery]);
+
+  const totalHeight = filteredItems.length * ROW_HEIGHT;
+  const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+  const endIdx = Math.min(
+    filteredItems.length,
+    Math.ceil((scrollTop + VIEWPORT_HEIGHT) / ROW_HEIGHT) + OVERSCAN
+  );
+  const visibleSlice = filteredItems.slice(startIdx, endIdx);
 
   const canRun =
     plan.summary.total_actions > 0 && (!plan.safety.blocked || confirmSafety) && !executing;
@@ -87,35 +120,100 @@ export function PreviewDrawer({
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto px-6 py-4">
+        {plan.items.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 px-6 pt-4">
+            <div className="relative flex-1 min-w-44">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+              <input
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setScrollTop(0);
+                }}
+                placeholder={t.searchFiles}
+                className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+            <div className="flex gap-1">
+              {(
+                [
+                  ["all", t.filterAll],
+                  ["copy", t.copyCount],
+                  ["update", t.updateCount],
+                  ["delete", t.deleteCount],
+                ] as [ActionFilter, string][]
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setActionFilter(key);
+                    setScrollTop(0);
+                  }}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
+                    actionFilter === key
+                      ? "bg-blue-600 text-white"
+                      : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="flex-1 overflow-hidden px-6 py-4">
           {plan.items.length === 0 ? (
             <div className="flex h-48 flex-col items-center justify-center text-slate-500">
               <CheckCircle2 className="mb-2 h-8 w-8 text-emerald-500" />
               <span className="text-sm">{t.noChanges}</span>
             </div>
+          ) : filteredItems.length === 0 ? (
+            <div className="flex h-40 items-center justify-center text-xs text-slate-500">
+              {t.noFilterMatches}
+            </div>
           ) : (
-            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
-              {plan.items.slice(0, 500).map((item) => (
-                <div key={item.relative_path} className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
-                  <div className="min-w-0">
-                    <div className="truncate font-mono text-slate-800 dark:text-slate-200">
-                      {item.relative_path}
+            <div
+              onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+              className="h-full overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800"
+            >
+              <div style={{ height: totalHeight, position: "relative" }}>
+                {visibleSlice.map((item, offset) => {
+                  const idx = startIdx + offset;
+                  return (
+                    <div
+                      key={item.relative_path}
+                      style={{
+                        position: "absolute",
+                        top: idx * ROW_HEIGHT,
+                        left: 0,
+                        right: 0,
+                        height: ROW_HEIGHT,
+                      }}
+                      className="flex items-center justify-between gap-3 border-b border-slate-100 px-3.5 text-xs dark:border-slate-800"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-slate-800 dark:text-slate-200">
+                          {item.relative_path}
+                        </div>
+                        <div className="truncate text-[11px] text-slate-500">{item.reason}</div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 font-medium ${
+                          item.action === "delete_from_target"
+                            ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                            : item.action === "copy_to_target" || item.action === "copy_to_source"
+                              ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                              : "bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                        }`}
+                      >
+                        {item.action}
+                      </span>
                     </div>
-                    <div className="text-[11px] text-slate-500">{item.reason}</div>
-                  </div>
-                  <span
-                    className={`shrink-0 rounded-full px-2.5 py-0.5 font-medium ${
-                      item.action === "delete_from_target"
-                        ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
-                        : item.action === "copy_to_target" || item.action === "copy_to_source"
-                          ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                          : "bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
-                    }`}
-                  >
-                    {item.action}
-                  </span>
-                </div>
-              ))}
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>

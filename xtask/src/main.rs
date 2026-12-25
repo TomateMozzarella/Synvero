@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use synvero_core::{
     ActionKind, AppInfo, AppPreferences, BaselineEntry, CompareMethod, DeletionGuardConfig,
-    EndpointConfig, ExecutionResult, FileEntry, FilterConfig, JobConfig, JobOverview,
-    LanguagePreference, PlanItem, PlanSummary, ProbeStatus, RunErrorItem, RunRecord, RunStatus,
-    SafetyCheck, SyncMode, SyncPlan, ThemePreference,
+    DeletionPolicy, EndpointConfig, ExecutionResult, FileEntry, FilterConfig, JobConfig,
+    JobOverview, LanguagePreference, PlanItem, PlanSummary, ProbeStatus, RunErrorItem, RunRecord,
+    RunStatus, SafetyCheck, SyncMode, SyncPlan, ThemePreference, TransferConfig,
 };
 use ts_rs::TS;
 
@@ -17,6 +17,8 @@ fn render_ts() -> String {
         EndpointConfig::decl(),
         FilterConfig::decl(),
         DeletionGuardConfig::decl(),
+        DeletionPolicy::decl(),
+        TransferConfig::decl(),
         JobConfig::decl(),
         FileEntry::decl(),
         BaselineEntry::decl(),

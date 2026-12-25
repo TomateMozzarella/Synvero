@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
+  Download,
   Eye,
   FolderSync,
   LayoutDashboard,
@@ -10,6 +11,7 @@ import {
   RefreshCw,
   Settings,
   Trash2,
+  Upload,
 } from "lucide-react";
 import type {
   AppInfo,
@@ -17,6 +19,7 @@ import type {
   JobConfig,
   JobOverview,
   ProbeStatus,
+  RunErrorItem,
   RunRecord,
   SyncPlan,
 } from "./lib/ipc.generated";
@@ -35,6 +38,8 @@ export default function App() {
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [bannerError, setBannerError] = useState<string | null>(null);
+  const [bannerInfo, setBannerInfo] = useState<string | null>(null);
+  const [lastTransferErrors, setLastTransferErrors] = useState<RunErrorItem[]>([]);
 
   const [wizardOpen, setWizardOpen] = useState(false);
   const [editingJob, setEditingJob] = useState<JobConfig | null>(null);
@@ -42,6 +47,7 @@ export default function App() {
     null
   );
   const [executingJobId, setExecutingJobId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const t = getTranslations(prefs.language);
 
@@ -95,6 +101,7 @@ export default function App() {
 
   const handlePreview = async (job: JobConfig) => {
     setBannerError(null);
+    setBannerInfo(null);
     try {
       const plan = await api.previewJob(job.id);
       setActivePreview({ job, plan });
@@ -106,8 +113,13 @@ export default function App() {
   const handleExecute = async (job: JobConfig, allowGuardedDeletions: boolean) => {
     setExecutingJobId(job.id);
     setBannerError(null);
+    setBannerInfo(null);
+    setLastTransferErrors([]);
     try {
-      await api.executeJob(job.id, allowGuardedDeletions);
+      const res = await api.executeJob(job.id, allowGuardedDeletions);
+      if (res.errors.length > 0) {
+        setLastTransferErrors(res.errors);
+      }
       setActivePreview(null);
       await reloadAll();
     } catch (err) {
@@ -122,6 +134,39 @@ export default function App() {
     try {
       await api.deleteJob(jobId);
       await reloadAll();
+    } catch (err) {
+      setBannerError(String(err));
+    }
+  };
+
+  const handleExportConfig = async () => {
+    setBannerError(null);
+    setBannerInfo(null);
+    try {
+      const toml = await api.exportConfigToml();
+      const blob = new Blob([toml], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "synvero-config.toml";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setBannerError(String(err));
+    }
+  };
+
+  const handleImportFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setBannerError(null);
+    setBannerInfo(null);
+    try {
+      const raw = await file.text();
+      await api.importConfigToml(raw);
+      await reloadAll();
+      setBannerInfo(t.importSuccess);
     } catch (err) {
       setBannerError(String(err));
     }
@@ -207,6 +252,27 @@ export default function App() {
           </div>
         )}
 
+        {bannerInfo && (
+          <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+            {bannerInfo}
+          </div>
+        )}
+
+        {lastTransferErrors.length > 0 && (
+          <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+            <div className="font-semibold">
+              {t.partialErrorsTitle} ({lastTransferErrors.length})
+            </div>
+            <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto font-mono">
+              {lastTransferErrors.slice(0, 20).map((e) => (
+                <li key={e.relative_path}>
+                  {e.relative_path}: {e.message}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {tab === "overview" && (
           <div className="space-y-6">
             <div className="flex items-center justify-between">
@@ -283,6 +349,9 @@ export default function App() {
                           <h3 className="text-base font-semibold">{job.name}</h3>
                           <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                             {job.mode}
+                          </span>
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                            {job.deletion_policy.policy}
                           </span>
                           {renderProbeBadge(target_probe)}
                         </div>
@@ -432,6 +501,35 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+              </div>
+            </div>
+
+            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <div className="text-sm font-semibold">{t.configBackupTitle}</div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleExportConfig()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {t.exportConfig}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {t.importConfig}
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".toml,text/plain"
+                  className="hidden"
+                  onChange={(e) => void handleImportFileChange(e)}
+                />
               </div>
             </div>
 

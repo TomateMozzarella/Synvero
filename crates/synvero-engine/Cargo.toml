@@ -10,6 +10,7 @@ synvero-core.workspace = true
 synvero-state.workspace = true
 synvero-storage.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

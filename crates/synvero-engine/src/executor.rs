@@ -1,12 +1,20 @@
+use std::collections::VecDeque;
+use std::io::ErrorKind;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use chrono::Utc;
 use synvero_core::{
-    build_plan, ActionKind, BaselineEntry, CompareMethod, ExecutionResult, FilterError, JobConfig,
-    PathFilter, ProbeStatus, RunErrorItem, RunRecord, RunStatus, SafetyCheck, SyncPlan,
+    build_plan, ActionKind, BaselineEntry, CompareMethod, DeletionPolicy, ExecutionResult,
+    FilterError, JobConfig, PathFilter, PlanItem, ProbeStatus, RunErrorItem, RunRecord, RunStatus,
+    SafetyCheck, SyncPlan, TransferConfig,
 };
 use synvero_state::{ConfigError, DbError, PathsError, StateDb};
 use synvero_storage::{Endpoint, StorageError};
 use thiserror::Error;
 use uuid::Uuid;
+
+use crate::throttle::{BandwidthLimiter, ThrottledReader};
 
 #[derive(Debug, Error)]
 pub enum EngineError {
@@ -68,7 +76,11 @@ pub fn plan_with_endpoints(
     );
     ensure_ready("target", target_probe)?;
 
-    let filter = PathFilter::from_config(&job.filters)?;
+    let versions_dir = match &job.deletion_policy {
+        DeletionPolicy::Versioning { folder_name, .. } => Some(folder_name.clone()),
+        _ => None,
+    };
+    let filter = PathFilter::from_config(&job.filters)?.with_ignored_root_dir(versions_dir);
     let compute_hash = job.compare_method == CompareMethod::ContentHash;
 
     let source_entries = source_ep.scan(&filter, compute_hash)?;
@@ -76,6 +88,15 @@ pub fn plan_with_endpoints(
     let baseline = db.load_baseline(&job.id)?;
 
     Ok(build_plan(job, &source_entries, &target_entries, &baseline))
+}
+
+#[derive(Default)]
+struct ExecutionCounters {
+    files_copied: u32,
+    files_updated: u32,
+    files_deleted: u32,
+    bytes_transferred: u64,
+    errors: Vec<RunErrorItem>,
 }
 
 pub fn execute_with_endpoints(
@@ -133,87 +154,43 @@ pub fn execute_with_endpoints(
         return Err(EngineError::BlockedBySafety(plan.safety));
     }
 
-    let mut files_copied = 0u32;
-    let mut files_updated = 0u32;
-    let mut files_deleted = 0u32;
-    let mut bytes_transferred = 0u64;
-    let mut errors = Vec::new();
+    let limiter = job
+        .transfer
+        .bandwidth_limit_kbps
+        .and_then(BandwidthLimiter::from_kbps);
+    let worker_count = (job.transfer.concurrency.clamp(1, 16) as usize).min(plan.items.len().max(1));
 
-    for item in &plan.items {
-        let now_ms = Utc::now().timestamp_millis();
-        match item.action {
-            ActionKind::CopyToTarget | ActionKind::UpdateTarget => {
-                match copy_between(source_ep, target_ep, &item.relative_path) {
-                    Ok((bytes, modified_ms)) => {
-                        bytes_transferred += bytes;
-                        if item.action == ActionKind::CopyToTarget {
-                            files_copied += 1;
-                        } else {
-                            files_updated += 1;
-                        }
-                        let _ = db.upsert_baseline_entry(
-                            &job.id,
-                            &BaselineEntry {
-                                relative_path: item.relative_path.clone(),
-                                size: bytes,
-                                modified_ms,
-                                hash: None,
-                                synced_at_ms: now_ms,
-                            },
-                        );
-                    }
-                    Err(err) => {
-                        errors.push(RunErrorItem {
-                            relative_path: item.relative_path.clone(),
-                            message: err.to_string(),
-                        });
-                    }
-                }
-            }
-            ActionKind::DeleteFromTarget => match target_ep.delete_file(&item.relative_path) {
-                Ok(()) => {
-                    files_deleted += 1;
-                    let _ = db.delete_baseline_entry(&job.id, &item.relative_path);
-                }
-                Err(err) => {
-                    errors.push(RunErrorItem {
-                        relative_path: item.relative_path.clone(),
-                        message: err.to_string(),
-                    });
-                }
-            },
-            ActionKind::CopyToSource | ActionKind::UpdateSource => {
-                match copy_between(target_ep, source_ep, &item.relative_path) {
-                    Ok((bytes, modified_ms)) => {
-                        bytes_transferred += bytes;
-                        if item.action == ActionKind::CopyToSource {
-                            files_copied += 1;
-                        } else {
-                            files_updated += 1;
-                        }
-                        let _ = db.upsert_baseline_entry(
-                            &job.id,
-                            &BaselineEntry {
-                                relative_path: item.relative_path.clone(),
-                                size: bytes,
-                                modified_ms,
-                                hash: None,
-                                synced_at_ms: now_ms,
-                            },
-                        );
-                    }
-                    Err(err) => {
-                        errors.push(RunErrorItem {
-                            relative_path: item.relative_path.clone(),
-                            message: err.to_string(),
-                        });
-                    }
-                }
-            }
+    let queue = Mutex::new(VecDeque::from_iter(plan.items.iter()));
+    let counters = Mutex::new(ExecutionCounters::default());
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let queue_ref = &queue;
+            let counters_ref = &counters;
+            let limiter_clone = limiter.clone();
+            scope.spawn(move || loop {
+                let item = {
+                    let mut q = queue_ref.lock().unwrap();
+                    q.pop_front()
+                };
+                let Some(item) = item else {
+                    break;
+                };
+                execute_single_item(
+                    job,
+                    item,
+                    source_ep,
+                    target_ep,
+                    db,
+                    limiter_clone.as_ref(),
+                    counters_ref,
+                );
+            });
         }
-    }
+    });
 
-    let status = if errors.is_empty() {
+    let finished = counters.into_inner().unwrap();
+    let status = if finished.errors.is_empty() {
         RunStatus::Succeeded
     } else {
         RunStatus::PartialFailure
@@ -227,30 +204,177 @@ pub fn execute_with_endpoints(
         started_at_ms,
         finished_at_ms: Utc::now().timestamp_millis(),
         status,
-        files_copied,
-        files_updated,
-        files_deleted,
-        bytes_transferred,
-        error_count: errors.len() as u32,
-        message: if errors.is_empty() {
+        files_copied: finished.files_copied,
+        files_updated: finished.files_updated,
+        files_deleted: finished.files_deleted,
+        bytes_transferred: finished.bytes_transferred,
+        error_count: finished.errors.len() as u32,
+        message: if finished.errors.is_empty() {
             None
         } else {
-            Some(format!("{} file(s) failed during transfer", errors.len()))
+            Some(format!(
+                "{} file(s) failed during transfer",
+                finished.errors.len()
+            ))
         },
     };
     db.record_run(&run)?;
 
-    Ok(ExecutionResult { run, errors })
+    Ok(ExecutionResult {
+        run,
+        errors: finished.errors,
+    })
+}
+
+fn execute_single_item(
+    job: &JobConfig,
+    item: &PlanItem,
+    source_ep: &dyn Endpoint,
+    target_ep: &dyn Endpoint,
+    db: &StateDb,
+    limiter: Option<&Arc<BandwidthLimiter>>,
+    counters: &Mutex<ExecutionCounters>,
+) {
+    let now_ms = Utc::now().timestamp_millis();
+    match item.action {
+        ActionKind::CopyToTarget | ActionKind::UpdateTarget => {
+            let is_update = item.action == ActionKind::UpdateTarget;
+            let op = || -> Result<(u64, i64), StorageError> {
+                if is_update {
+                    target_ep.archive_before_overwrite(&item.relative_path, &job.deletion_policy)?;
+                }
+                copy_between(source_ep, target_ep, &item.relative_path, limiter.cloned())
+            };
+            match run_with_retry(&job.transfer, op) {
+                Ok((bytes, modified_ms)) => {
+                    let _ = db.upsert_baseline_entry(
+                        &job.id,
+                        &BaselineEntry {
+                            relative_path: item.relative_path.clone(),
+                            size: bytes,
+                            modified_ms,
+                            hash: None,
+                            synced_at_ms: now_ms,
+                        },
+                    );
+                    let mut c = counters.lock().unwrap();
+                    c.bytes_transferred += bytes;
+                    if is_update {
+                        c.files_updated += 1;
+                    } else {
+                        c.files_copied += 1;
+                    }
+                }
+                Err(err) => {
+                    counters.lock().unwrap().errors.push(RunErrorItem {
+                        relative_path: item.relative_path.clone(),
+                        message: err.to_string(),
+                    });
+                }
+            }
+        }
+        ActionKind::DeleteFromTarget => {
+            let op = || target_ep.delete_with_policy(&item.relative_path, &job.deletion_policy);
+            match run_with_retry(&job.transfer, op) {
+                Ok(()) => {
+                    let _ = db.delete_baseline_entry(&job.id, &item.relative_path);
+                    counters.lock().unwrap().files_deleted += 1;
+                }
+                Err(err) => {
+                    counters.lock().unwrap().errors.push(RunErrorItem {
+                        relative_path: item.relative_path.clone(),
+                        message: err.to_string(),
+                    });
+                }
+            }
+        }
+        ActionKind::CopyToSource | ActionKind::UpdateSource => {
+            let is_update = item.action == ActionKind::UpdateSource;
+            let op = || -> Result<(u64, i64), StorageError> {
+                if is_update {
+                    source_ep.archive_before_overwrite(&item.relative_path, &job.deletion_policy)?;
+                }
+                copy_between(target_ep, source_ep, &item.relative_path, limiter.cloned())
+            };
+            match run_with_retry(&job.transfer, op) {
+                Ok((bytes, modified_ms)) => {
+                    let _ = db.upsert_baseline_entry(
+                        &job.id,
+                        &BaselineEntry {
+                            relative_path: item.relative_path.clone(),
+                            size: bytes,
+                            modified_ms,
+                            hash: None,
+                            synced_at_ms: now_ms,
+                        },
+                    );
+                    let mut c = counters.lock().unwrap();
+                    c.bytes_transferred += bytes;
+                    if is_update {
+                        c.files_updated += 1;
+                    } else {
+                        c.files_copied += 1;
+                    }
+                }
+                Err(err) => {
+                    counters.lock().unwrap().errors.push(RunErrorItem {
+                        relative_path: item.relative_path.clone(),
+                        message: err.to_string(),
+                    });
+                }
+            }
+        }
+    }
 }
 
 fn copy_between(
     from: &dyn Endpoint,
     to: &dyn Endpoint,
     relative_path: &str,
+    limiter: Option<Arc<BandwidthLimiter>>,
 ) -> Result<(u64, i64), StorageError> {
-    let (mut reader, modified_ms) = from.open_read(relative_path)?;
-    let bytes = to.write_atomic(relative_path, &mut *reader, modified_ms)?;
+    let (reader, modified_ms) = from.open_read(relative_path)?;
+    let mut throttled = ThrottledReader::new(reader, limiter);
+    let bytes = to.write_atomic(relative_path, &mut throttled, modified_ms)?;
     Ok((bytes, modified_ms))
+}
+
+fn is_retryable(err: &StorageError) -> bool {
+    match err {
+        StorageError::Io { source, .. } => {
+            if matches!(
+                source.kind(),
+                ErrorKind::PermissionDenied
+                    | ErrorKind::WouldBlock
+                    | ErrorKind::Interrupted
+                    | ErrorKind::TimedOut
+            ) {
+                return true;
+            }
+            // Windows ERROR_SHARING_VIOLATION (32) and ERROR_LOCK_VIOLATION (33)
+            matches!(source.raw_os_error(), Some(32) | Some(33))
+        }
+        _ => false,
+    }
+}
+
+fn run_with_retry<T, F>(transfer: &TransferConfig, mut op: F) -> Result<T, StorageError>
+where
+    F: FnMut() -> Result<T, StorageError>,
+{
+    let mut attempt = 0u32;
+    loop {
+        match op() {
+            Ok(val) => return Ok(val),
+            Err(err) if attempt < transfer.max_retries && is_retryable(&err) => {
+                let factor = 1u64.checked_shl(attempt.min(5)).unwrap_or(32);
+                let delay = Duration::from_millis(transfer.retry_delay_ms.saturating_mul(factor));
+                std::thread::sleep(delay);
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -277,6 +401,8 @@ mod tests {
             compare_method: CompareMethod::SizeAndTime,
             filters: FilterConfig::default(),
             deletion_guard: DeletionGuardConfig::default(),
+            deletion_policy: DeletionPolicy::default(),
+            transfer: TransferConfig::default(),
             timestamp_tolerance_secs: 2,
             enabled: true,
         }
@@ -300,21 +426,21 @@ mod tests {
     }
 
     #[test]
-    fn executes_update_and_records_baseline() {
+    fn executes_parallel_updates_and_records_baseline() {
         let src = MockEndpoint::new();
         let dst = MockEndpoint::new();
         dst.init_marker("nas-expected").unwrap();
-        src.insert_file("docs/report.txt", b"hello world".to_vec(), 50_000);
+
+        for i in 0..20 {
+            src.insert_file(&format!("docs/file_{i}.txt"), format!("payload-{i}").into_bytes(), 50_000);
+        }
 
         let db = StateDb::open_in_memory().unwrap();
         let res = execute_with_endpoints(&test_job(SyncMode::Update, true), &src, &dst, &db, false)
             .unwrap();
         assert_eq!(res.run.status, RunStatus::Succeeded);
-        assert_eq!(res.run.files_copied, 1);
-        assert_eq!(dst.get_file("docs/report.txt").unwrap(), b"hello world");
-
-        let baseline = db.load_baseline("job-test").unwrap();
-        assert_eq!(baseline.len(), 1);
-        assert_eq!(baseline["docs/report.txt"].size, 11);
+        assert_eq!(res.run.files_copied, 20);
+        assert_eq!(dst.get_file("docs/file_0.txt").unwrap(), b"payload-0");
+        assert_eq!(db.load_baseline("job-test").unwrap().len(), 20);
     }
 }

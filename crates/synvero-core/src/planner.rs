@@ -178,6 +178,8 @@ mod tests {
             compare_method: CompareMethod::SizeAndTime,
             filters: FilterConfig::default(),
             deletion_guard: DeletionGuardConfig::default(),
+            deletion_policy: crate::model::DeletionPolicy::default(),
+            transfer: crate::model::TransferConfig::default(),
             timestamp_tolerance_secs: 2,
             enabled: true,
         }

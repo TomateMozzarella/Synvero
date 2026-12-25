@@ -28,6 +28,9 @@ export const api = {
     invoke<ExecutionResult>("execute_job", { jobId, allowGuardedDeletions }),
   listRuns: (jobId?: string | null, limit = 50) =>
     invoke<RunRecord[]>("list_runs", { jobId: jobId ?? null, limit }),
+  exportConfigToml: () => invoke<string>("export_config_toml"),
+  importConfigToml: (rawToml: string) =>
+    invoke<number>("import_config_toml", { rawToml }),
   pickDirectory: async (): Promise<string | null> => {
     const selected = await open({ directory: true, multiple: false });
     return typeof selected === "string" ? selected : null;

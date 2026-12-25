@@ -144,6 +144,20 @@ impl SynveroService {
         Ok(self.db.list_runs(job_id, limit)?)
     }
 
+    pub fn export_config_toml(&self) -> Result<String, EngineError> {
+        let cfg = self.config_store.load()?;
+        Ok(toml::to_string_pretty(&cfg).map_err(synvero_state::ConfigError::Serialize)?)
+    }
+
+    pub fn import_config_toml(&self, raw_toml: &str) -> Result<usize, EngineError> {
+        let parsed: synvero_state::AppConfig =
+            toml::from_str(raw_toml).map_err(synvero_state::ConfigError::Parse)?;
+        parsed.validate()?;
+        let count = parsed.jobs.len();
+        self.config_store.save(&parsed)?;
+        Ok(count)
+    }
+
     fn find_job(&self, job_id: &str) -> Result<JobConfig, EngineError> {
         let cfg = self.config_store.load()?;
         cfg.jobs
@@ -157,7 +171,10 @@ impl SynveroService {
 mod tests {
     use super::*;
     use std::fs;
-    use synvero_core::{CompareMethod, DeletionGuardConfig, EndpointConfig, FilterConfig, SyncMode};
+    use synvero_core::{
+        CompareMethod, DeletionGuardConfig, DeletionPolicy, EndpointConfig, FilterConfig, SyncMode,
+        TransferConfig,
+    };
     use tempfile::tempdir;
 
     #[test]
@@ -195,6 +212,8 @@ mod tests {
                 compare_method: CompareMethod::ContentHash,
                 filters: FilterConfig::default(),
                 deletion_guard: DeletionGuardConfig::default(),
+                deletion_policy: DeletionPolicy::default(),
+                transfer: TransferConfig::default(),
                 timestamp_tolerance_secs: 2,
                 enabled: true,
             })
@@ -206,6 +225,10 @@ mod tests {
         let result = svc.execute_job(&job.id, false).unwrap();
         assert_eq!(result.run.files_copied, 1);
         assert_eq!(fs::read(dst_dir.join("notes.txt")).unwrap(), b"v1");
+
+        // Export & re-import config roundtrip
+        let exported = svc.export_config_toml().unwrap();
+        assert_eq!(svc.import_config_toml(&exported).unwrap(), 1);
 
         // Second preview should find 0 changes.
         let plan_after = svc.preview_job(&job.id).unwrap();

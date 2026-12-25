@@ -2,6 +2,7 @@ use thiserror::Error;
 
 pub const TARGET_MARKER_FILENAME: &str = ".synvero-target";
 pub const TEMP_FILE_PREFIX: &str = ".synvero.tmp.";
+pub const DEFAULT_VERSIONS_DIR: &str = ".synvero-versions";
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PathError {
@@ -52,8 +53,14 @@ pub fn normalize_relative_path(raw: &str) -> Result<String, PathError> {
     Ok(segments.join("/"))
 }
 
-/// Returns true for Synvero internal metadata/temp files that must never be synced.
+/// Returns true for Synvero internal metadata/temp/versioning files that must never be synced.
 pub fn is_internal_artifact(relative_path: &str) -> bool {
+    if relative_path
+        .split('/')
+        .any(|segment| segment == DEFAULT_VERSIONS_DIR)
+    {
+        return true;
+    }
     let file_name = relative_path.rsplit('/').next().unwrap_or(relative_path);
     file_name == TARGET_MARKER_FILENAME || file_name.starts_with(TEMP_FILE_PREFIX)
 }

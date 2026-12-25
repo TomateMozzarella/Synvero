@@ -35,6 +35,10 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+    /// Export current configuration as TOML to stdout
+    ExportConfig,
+    /// Validate and import a TOML configuration file
+    ImportConfig { path: String },
 }
 
 fn main() {
@@ -72,6 +76,11 @@ fn main() {
             .list_runs(job.as_deref(), limit)
             .map_err(|e| e.to_string())
             .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string())),
+        Command::ExportConfig => svc.export_config_toml().map_err(|e| e.to_string()),
+        Command::ImportConfig { path } => std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|raw| svc.import_config_toml(&raw).map_err(|e| e.to_string()))
+            .map(|count| format!("{{\"imported_jobs\": {count}}}")),
     };
 
     match res {

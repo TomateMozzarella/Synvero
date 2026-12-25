@@ -6,6 +6,9 @@ pub mod safety;
 
 pub use filter::{FilterError, PathFilter};
 pub use model::*;
-pub use paths::{normalize_relative_path, is_internal_artifact, PathError, TARGET_MARKER_FILENAME, TEMP_FILE_PREFIX};
+pub use paths::{
+    is_internal_artifact, normalize_relative_path, PathError, DEFAULT_VERSIONS_DIR,
+    TARGET_MARKER_FILENAME, TEMP_FILE_PREFIX,
+};
 pub use planner::build_plan;
 pub use safety::evaluate_safety;

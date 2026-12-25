@@ -32,6 +32,8 @@ pub fn run() {
             commands::preview_job,
             commands::execute_job,
             commands::list_runs,
+            commands::export_config_toml,
+            commands::import_config_toml,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Synvero");

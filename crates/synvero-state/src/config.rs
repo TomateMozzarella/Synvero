@@ -189,6 +189,8 @@ mod tests {
             compare_method: CompareMethod::SizeAndTime,
             filters: FilterConfig::default(),
             deletion_guard: DeletionGuardConfig::default(),
+            deletion_policy: synvero_core::DeletionPolicy::default(),
+            transfer: synvero_core::TransferConfig::default(),
             timestamp_tolerance_secs: 2,
             enabled: true,
         });

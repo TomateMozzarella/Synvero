@@ -71,6 +71,56 @@ impl Default for DeletionGuardConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "policy", rename_all = "snake_case")]
+pub enum DeletionPolicy {
+    /// Permanently remove deleted or overwritten files.
+    Permanent,
+    /// Move deleted or overwritten files to the OS Recycle Bin / Trash.
+    RecycleBin,
+    /// Archive deleted or overwritten files inside a versioned subfolder with retention limits.
+    Versioning {
+        folder_name: String,
+        max_versions: u32,
+        max_age_days: u32,
+    },
+}
+
+impl Default for DeletionPolicy {
+    fn default() -> Self {
+        Self::Versioning {
+            folder_name: crate::paths::DEFAULT_VERSIONS_DIR.to_string(),
+            max_versions: 5,
+            max_age_days: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TransferConfig {
+    /// Number of parallel file transfer workers (1..=16).
+    pub concurrency: u32,
+    /// Optional global bandwidth cap in KB/s (null = unlimited).
+    #[ts(type = "number | null")]
+    pub bandwidth_limit_kbps: Option<u64>,
+    /// Number of automatic retries when a file is locked or temporarily busy.
+    pub max_retries: u32,
+    /// Base delay in milliseconds before retrying a locked file (uses exponential backoff).
+    #[ts(type = "number")]
+    pub retry_delay_ms: u64,
+}
+
+impl Default for TransferConfig {
+    fn default() -> Self {
+        Self {
+            concurrency: 4,
+            bandwidth_limit_kbps: None,
+            max_retries: 3,
+            retry_delay_ms: 400,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct JobConfig {
     pub id: String,
     pub name: String,
@@ -83,6 +133,10 @@ pub struct JobConfig {
     pub filters: FilterConfig,
     #[serde(default)]
     pub deletion_guard: DeletionGuardConfig,
+    #[serde(default)]
+    pub deletion_policy: DeletionPolicy,
+    #[serde(default)]
+    pub transfer: TransferConfig,
     /// Timestamp comparison tolerance in seconds (default 2s for FAT32/exFAT/SMB).
     #[serde(default = "default_timestamp_tolerance_secs")]
     pub timestamp_tolerance_secs: u32,

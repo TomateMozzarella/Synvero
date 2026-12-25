@@ -97,3 +97,16 @@ pub fn list_runs(
         .list_runs(job_id.as_deref(), limit.unwrap_or(50))
         .map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub fn export_config_toml(state: State<'_, AppState>) -> Result<String, String> {
+    state.service.export_config_toml().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn import_config_toml(state: State<'_, AppState>, raw_toml: String) -> Result<usize, String> {
+    state
+        .service
+        .import_config_toml(&raw_toml)
+        .map_err(|e| e.to_string())
+}

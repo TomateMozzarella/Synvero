@@ -2,6 +2,7 @@ import { useState } from "react";
 import { FolderOpen, ShieldCheck, X } from "lucide-react";
 import type {
   CompareMethod,
+  DeletionPolicy,
   JobConfig,
   LanguagePreference,
   SyncMode,
@@ -44,6 +45,28 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
     initialJob?.deletion_guard.max_delete_percent ?? 20
   );
 
+  const initialPolicy = initialJob?.deletion_policy ?? {
+    policy: "versioning" as const,
+    folder_name: ".synvero-versions",
+    max_versions: 5,
+    max_age_days: 30,
+  };
+  const [policyType, setPolicyType] = useState<"versioning" | "recycle_bin" | "permanent">(
+    initialPolicy.policy
+  );
+  const [maxVersions, setMaxVersions] = useState(
+    initialPolicy.policy === "versioning" ? initialPolicy.max_versions : 5
+  );
+  const [maxAgeDays, setMaxAgeDays] = useState(
+    initialPolicy.policy === "versioning" ? initialPolicy.max_age_days : 30
+  );
+
+  const [concurrency, setConcurrency] = useState(initialJob?.transfer.concurrency ?? 4);
+  const [bandwidthKbps, setBandwidthKbps] = useState(
+    initialJob?.transfer.bandwidth_limit_kbps ?? 0
+  );
+  const [maxRetries, setMaxRetries] = useState(initialJob?.transfer.max_retries ?? 3);
+
   const steps = [t.stepFolders, t.stepMode, t.stepSafety, t.stepReview];
 
   const handleBrowse = async (setter: (v: string) => void) => {
@@ -68,7 +91,19 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
   };
 
   const canAdvance =
-    step !== 0 || (name.trim().length > 0 && sourcePath.trim().length > 0 && targetPath.trim().length > 0);
+    step !== 0 ||
+    (name.trim().length > 0 && sourcePath.trim().length > 0 && targetPath.trim().length > 0);
+
+  const buildDeletionPolicy = (): DeletionPolicy => {
+    if (policyType === "recycle_bin") return { policy: "recycle_bin" };
+    if (policyType === "permanent") return { policy: "permanent" };
+    return {
+      policy: "versioning",
+      folder_name: ".synvero-versions",
+      max_versions: Math.max(1, Number(maxVersions) || 5),
+      max_age_days: Math.max(0, Number(maxAgeDays) || 30),
+    };
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -79,6 +114,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
         .map((s) => s.trim())
         .filter(Boolean);
 
+      const bw = Number(bandwidthKbps) || 0;
       const job: JobConfig = {
         id: initialJob?.id ?? "",
         name: name.trim(),
@@ -103,6 +139,13 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
           max_delete_count: Number(maxDeleteCount) || 100,
           max_delete_percent: Math.min(100, Math.max(1, Number(maxDeletePercent) || 20)),
         },
+        deletion_policy: buildDeletionPolicy(),
+        transfer: {
+          concurrency: Math.min(16, Math.max(1, Number(concurrency) || 4)),
+          bandwidth_limit_kbps: bw > 0 ? bw : null,
+          max_retries: Math.min(10, Math.max(0, Number(maxRetries) || 0)),
+          retry_delay_ms: initialJob?.transfer.retry_delay_ms ?? 400,
+        },
         timestamp_tolerance_secs: initialJob?.timestamp_tolerance_secs ?? 2,
         enabled: initialJob?.enabled ?? true,
       };
@@ -119,7 +162,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <h2 className="text-lg font-semibold">
             {initialJob ? t.wizardTitleEdit : t.wizardTitleNew}
@@ -133,7 +176,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
           </button>
         </div>
 
-        <div className="flex gap-2 border-b border-slate-100 px-6 py-3 dark:border-slate-800/70">
+        <div className="flex flex-wrap gap-2 border-b border-slate-100 px-6 py-3 dark:border-slate-800/70">
           {steps.map((label, idx) => (
             <button
               key={label}
@@ -152,7 +195,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
           ))}
         </div>
 
-        <div className="space-y-4 px-6 py-5">
+        <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
           {error && (
             <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
               {error}
@@ -321,11 +364,105 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                   {t.excludeGlobs}
                 </label>
                 <textarea
-                  rows={4}
+                  rows={3}
                   value={excludesText}
                   onChange={(e) => setExcludesText(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 bg-white p-2.5 font-mono text-xs outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950"
                 />
+              </div>
+
+              <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {t.deletionPolicy}
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ["versioning", t.policyVersioning],
+                      ["recycle_bin", t.policyRecycleBin],
+                      ["permanent", t.policyPermanent],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setPolicyType(val)}
+                      className={`rounded-lg border px-2.5 py-2 text-xs font-medium ${
+                        policyType === val
+                          ? "border-blue-600 bg-blue-50/70 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300"
+                          : "border-slate-200 dark:border-slate-800"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {policyType === "versioning" && (
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-500">{t.maxVersions}</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={maxVersions}
+                        onChange={(e) => setMaxVersions(Number(e.target.value))}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-500">{t.maxAgeDays}</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={3650}
+                        value={maxAgeDays}
+                        onChange={(e) => setMaxAgeDays(Number(e.target.value))}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {t.transferSettings}
+                </div>
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-500">{t.concurrency}</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={16}
+                      value={concurrency}
+                      onChange={(e) => setConcurrency(Number(e.target.value))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-500">{t.bandwidthLimit}</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={bandwidthKbps}
+                      onChange={(e) => setBandwidthKbps(Number(e.target.value))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-500">{t.maxRetries}</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      value={maxRetries}
+                      onChange={(e) => setMaxRetries(Number(e.target.value))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
@@ -340,7 +477,9 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                 {guardEnabled && (
                   <div className="mt-3 grid grid-cols-2 gap-3">
                     <div>
-                      <label className="mb-1 block text-xs text-slate-500">{t.maxDeleteCount}</label>
+                      <label className="mb-1 block text-xs text-slate-500">
+                        {t.maxDeleteCount}
+                      </label>
                       <input
                         type="number"
                         min={1}
@@ -375,8 +514,9 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                 {sourcePath} → {targetPath}
               </div>
               <div className="pt-2 text-xs text-slate-600 dark:text-slate-300">
-                Mode: <strong>{mode}</strong> · Compare: <strong>{compareMethod}</strong> · Marker:{" "}
-                <strong>{requireMarker ? markerId || "required" : "off"}</strong>
+                Mode: <strong>{mode}</strong> · Compare: <strong>{compareMethod}</strong> · Policy:{" "}
+                <strong>{policyType}</strong> · Workers: <strong>{concurrency}</strong>
+                {bandwidthKbps > 0 ? ` · Limit: ${bandwidthKbps} KB/s` : ""}
               </div>
             </div>
           )}

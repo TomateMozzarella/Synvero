@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
 use synvero_core::{
-    is_internal_artifact, normalize_relative_path, FileEntry, PathFilter, ProbeStatus,
-    TARGET_MARKER_FILENAME, TEMP_FILE_PREFIX,
+    is_internal_artifact, normalize_relative_path, DeletionPolicy, FileEntry, PathFilter,
+    ProbeStatus, DEFAULT_VERSIONS_DIR, TARGET_MARKER_FILENAME, TEMP_FILE_PREFIX,
 };
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -264,6 +264,73 @@ impl Endpoint for LocalEndpoint {
         }
     }
 
+    fn archive_before_overwrite(
+        &self,
+        relative_path: &str,
+        policy: &DeletionPolicy,
+    ) -> Result<(), StorageError> {
+        let target_path = self.resolve_relative(relative_path)?;
+        if !target_path.exists() {
+            return Ok(());
+        }
+
+        match policy {
+            DeletionPolicy::Permanent => Ok(()),
+            DeletionPolicy::RecycleBin => {
+                let shell_path = strip_extended_prefix_for_shell(&target_path);
+                trash::delete(&shell_path).map_err(|err| StorageError::Trash {
+                    path: shell_path.display().to_string(),
+                    message: err.to_string(),
+                })
+            }
+            DeletionPolicy::Versioning {
+                folder_name,
+                max_versions,
+                max_age_days,
+            } => {
+                let normalized = normalize_relative_path(relative_path)?;
+                let folder = folder_name.trim().trim_matches(['/', '\\']);
+                let folder = if folder.is_empty() {
+                    DEFAULT_VERSIONS_DIR
+                } else {
+                    folder
+                };
+
+                let (rel_dir, file_name) = match normalized.rsplit_once('/') {
+                    Some((d, f)) => (Some(d), f),
+                    None => (None, normalized.as_str()),
+                };
+
+                let mut version_dir = self.root.join(folder);
+                if let Some(d) = rel_dir {
+                    for seg in d.split('/') {
+                        version_dir.push(seg);
+                    }
+                }
+                fs::create_dir_all(&version_dir).map_err(|source| StorageError::Io {
+                    path: version_dir.display().to_string(),
+                    source,
+                })?;
+
+                let (stem, ext) = split_stem_and_ext(file_name);
+                let stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f");
+                let archived_name = match ext {
+                    Some(e) => format!("{stem}.{stamp}.{e}"),
+                    None => format!("{stem}.{stamp}"),
+                };
+                let archived_path = version_dir.join(archived_name);
+
+                fs::copy(&target_path, &archived_path).map_err(|source| StorageError::Io {
+                    path: archived_path.display().to_string(),
+                    source,
+                })?;
+
+                prune_versions(&version_dir, stem, ext, *max_versions, *max_age_days);
+                Ok(())
+            }
+        }
+    }
+
     fn delete_file(&self, relative_path: &str) -> Result<(), StorageError> {
         let target_path = self.resolve_relative(relative_path)?;
         match fs::remove_file(&target_path) {
@@ -275,6 +342,87 @@ impl Endpoint for LocalEndpoint {
             }),
         }
     }
+}
+
+fn split_stem_and_ext(file_name: &str) -> (&str, Option<&str>) {
+    match file_name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => (stem, Some(ext)),
+        _ => (file_name, None),
+    }
+}
+
+fn is_version_of(candidate: &str, stem: &str, ext: Option<&str>) -> bool {
+    let Some(after_stem) = candidate.strip_prefix(stem) else {
+        return false;
+    };
+    let Some(after_dot) = after_stem.strip_prefix('.') else {
+        return false;
+    };
+    match ext {
+        Some(e) => {
+            let suffix = format!(".{e}");
+            after_dot
+                .strip_suffix(&suffix)
+                .is_some_and(|stamp| !stamp.is_empty())
+        }
+        None => !after_dot.is_empty(),
+    }
+}
+
+fn prune_versions(
+    version_dir: &Path,
+    stem: &str,
+    ext: Option<&str>,
+    max_versions: u32,
+    max_age_days: u32,
+) {
+    let Ok(read_dir) = fs::read_dir(version_dir) else {
+        return;
+    };
+
+    let mut matching: Vec<(PathBuf, String, Option<SystemTime>)> = Vec::new();
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_version_of(&name, stem, ext) {
+            let mtime = entry.metadata().ok().and_then(|m| m.modified().ok());
+            matching.push((path, name, mtime));
+        }
+    }
+
+    // Sort newest first by filename (timestamp format YYYYMMDD-HHMMSS-mmm sorts lexicographically).
+    matching.sort_by(|a, b| b.1.cmp(&a.1));
+
+    let cutoff = if max_age_days > 0 {
+        SystemTime::now().checked_sub(Duration::from_secs(u64::from(max_age_days) * 86_400))
+    } else {
+        None
+    };
+
+    for (idx, (path, _, mtime)) in matching.into_iter().enumerate() {
+        let exceeds_count = max_versions > 0 && idx >= max_versions as usize;
+        let exceeds_age = match (cutoff, mtime) {
+            (Some(limit), Some(ts)) => ts < limit,
+            _ => false,
+        };
+        if exceeds_count || exceeds_age {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn strip_extended_prefix_for_shell(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(local) = raw.strip_prefix(r"\\?\") {
+        return PathBuf::from(local);
+    }
+    path.to_path_buf()
 }
 
 fn replace_file(temp_path: &Path, target_path: &Path) -> io::Result<()> {
@@ -402,5 +550,43 @@ mod tests {
         endpoint.delete_file("docs/hello.txt").unwrap();
         let after = endpoint.scan(&filter, false).unwrap();
         assert!(after.is_empty());
+    }
+
+    #[test]
+    fn versioning_archives_and_prunes_by_max_versions() {
+        let dir = tempdir().unwrap();
+        let endpoint = LocalEndpoint::new(dir.path());
+        let policy = DeletionPolicy::Versioning {
+            folder_name: DEFAULT_VERSIONS_DIR.to_string(),
+            max_versions: 2,
+            max_age_days: 30,
+        };
+
+        for version in 1..=3 {
+            let mut cursor = io::Cursor::new(format!("v{version}").into_bytes());
+            if version > 1 {
+                endpoint
+                    .archive_before_overwrite("notes/todo.txt", &policy)
+                    .unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            endpoint
+                .write_atomic("notes/todo.txt", &mut cursor, 1_700_000_000_000 + version * 1000)
+                .unwrap();
+        }
+
+        // Delete with policy archives v3 as well, then prunes to max 2 versions.
+        endpoint.delete_with_policy("notes/todo.txt", &policy).unwrap();
+
+        let versions_dir = dir.path().join(DEFAULT_VERSIONS_DIR).join("notes");
+        let archived: Vec<_> = fs::read_dir(&versions_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(archived.len(), 2);
+
+        // Scan must never expose .synvero-versions files.
+        let filter = PathFilter::from_config(&FilterConfig::default()).unwrap();
+        assert!(endpoint.scan(&filter, false).unwrap().is_empty());
     }
 }

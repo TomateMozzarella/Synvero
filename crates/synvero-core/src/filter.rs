@@ -18,18 +18,40 @@ pub enum FilterError {
 pub struct PathFilter {
     include: Option<GlobSet>,
     exclude: Option<GlobSet>,
+    ignored_root_dir: Option<String>,
 }
 
 impl PathFilter {
     pub fn from_config(config: &FilterConfig) -> Result<Self, FilterError> {
         let include = build_globset(&config.include_globs)?;
         let exclude = build_globset(&config.exclude_globs)?;
-        Ok(Self { include, exclude })
+        Ok(Self {
+            include,
+            exclude,
+            ignored_root_dir: None,
+        })
+    }
+
+    pub fn with_ignored_root_dir(mut self, dir: Option<String>) -> Self {
+        self.ignored_root_dir = dir
+            .map(|d| d.trim().trim_matches(['/', '\\']).to_string())
+            .filter(|d| !d.is_empty());
+        self
     }
 
     pub fn allows(&self, relative_path: &str) -> bool {
         if is_internal_artifact(relative_path) {
             return false;
+        }
+
+        if let Some(root_dir) = &self.ignored_root_dir {
+            if relative_path == root_dir
+                || relative_path
+                    .strip_prefix(root_dir.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+            {
+                return false;
+            }
         }
 
         let file_name = relative_path.rsplit('/').next().unwrap_or(relative_path);

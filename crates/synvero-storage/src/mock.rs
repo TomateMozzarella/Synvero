@@ -158,6 +158,23 @@ impl Endpoint for MockEndpoint {
         Ok(len)
     }
 
+    fn archive_before_overwrite(
+        &self,
+        relative_path: &str,
+        policy: &synvero_core::DeletionPolicy,
+    ) -> Result<(), StorageError> {
+        let norm = normalize_relative_path(relative_path)?;
+        if let synvero_core::DeletionPolicy::Versioning { folder_name, .. } = policy {
+            let mut state = self.state.lock().unwrap();
+            if let Some((bytes, mtime)) = state.files.get(&norm).cloned() {
+                let ts = Utc::now().format("%Y%m%d-%H%M%S-%3f");
+                let archived = format!("{folder_name}/{norm}.{ts}");
+                state.files.insert(archived, (bytes, mtime));
+            }
+        }
+        Ok(())
+    }
+
     fn delete_file(&self, relative_path: &str) -> Result<(), StorageError> {
         let norm = normalize_relative_path(relative_path)?;
         self.state.lock().unwrap().files.remove(&norm);
