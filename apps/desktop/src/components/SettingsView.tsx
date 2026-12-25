@@ -129,8 +129,8 @@ export function SettingsView({
       </div>
 
       {subTab === "general" && (
-        <div className="grid max-w-4xl grid-cols-1 gap-4 lg:grid-cols-2">
-          <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="grid w-full grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="glass-card space-y-4 rounded-2xl p-5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-medium">{t.language}</span>
               <div className="flex gap-1.5">
@@ -141,8 +141,8 @@ export function SettingsView({
                     onClick={() => void onUpdatePrefs({ ...prefs, language: lang })}
                     className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                       prefs.language === lang
-                        ? "bg-sky-600 text-white"
-                        : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                        ? "bg-sky-500 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
+                        : "bg-slate-200/70 text-slate-700 hover:bg-slate-200 dark:bg-white/[0.07] dark:text-slate-300 dark:hover:bg-white/[0.12]"
                     }`}
                   >
                     {lang === "en" ? "English" : "Deutsch"}
@@ -167,8 +167,8 @@ export function SettingsView({
                     onClick={() => void onUpdatePrefs({ ...prefs, theme: value })}
                     className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                       prefs.theme === value
-                        ? "bg-sky-600 text-white"
-                        : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                        ? "bg-sky-500 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
+                        : "bg-slate-200/70 text-slate-700 hover:bg-slate-200 dark:bg-white/[0.07] dark:text-slate-300 dark:hover:bg-white/[0.12]"
                     }`}
                   >
                     {label}
@@ -178,8 +178,8 @@ export function SettingsView({
             </div>
           </div>
 
-          <div className="space-y-3.5 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+          <div className="glass-card space-y-3.5 rounded-2xl p-5">
+            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
               {t.autostartTitle}
             </div>
             <Toggle
@@ -199,16 +199,16 @@ export function SettingsView({
             />
           </div>
 
-          <div className="space-y-3.5 rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-2 dark:border-slate-800 dark:bg-slate-900">
+          <div className="glass-card space-y-3.5 rounded-2xl p-5 lg:col-span-2">
             <div className="flex items-center justify-between">
-              <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                 {t.updatesTitle}
               </div>
               <button
                 type="button"
                 disabled={checkingUpdate}
                 onClick={() => void onCheckUpdate()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
+                className="glass-surface inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium hover:bg-white/90 disabled:opacity-40 dark:hover:bg-white/[0.1]"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
                 {t.checkNow}
@@ -220,7 +220,7 @@ export function SettingsView({
               label={t.checkUpdatesStartup}
             />
             {updateInfo && (
-              <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs dark:bg-slate-950/60">
+              <div className="flex items-center justify-between rounded-xl bg-slate-100/70 px-3.5 py-2.5 text-xs dark:bg-white/[0.04]">
                 <span>
                   {updateInfo.update_available
                     ? `${t.updateAvailable}: v${updateInfo.latest_version}`
@@ -244,8 +244,8 @@ export function SettingsView({
       )}
 
       {subTab === "notifications" && (
-        <div className="grid max-w-4xl grid-cols-1 gap-4 lg:grid-cols-5">
-          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-2 dark:border-slate-800 dark:bg-slate-900">
+        <div className="grid w-full grid-cols-1 gap-4 lg:grid-cols-5">
+          <div className="glass-card space-y-3 rounded-2xl p-5 lg:col-span-2">
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                 {t.notificationEvents}
@@ -336,7 +336,7 @@ export function SettingsView({
             />
           </div>
 
-          <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-3 dark:border-slate-800 dark:bg-slate-900">
+          <div className="glass-card space-y-4 rounded-2xl p-5 lg:col-span-3">
             <div className="flex items-center justify-between gap-2">
               <SegmentedTabs
                 variant="subtle"
@@ -352,7 +352,7 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={() => void handleTestProvider(providerTab)}
-                className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+                className="inline-flex h-9 items-center rounded-xl bg-sky-500 px-3.5 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition hover:bg-sky-400"
               >
                 {t.sendTest}
               </button>
@@ -644,7 +644,7 @@ export function SettingsView({
       )}
 
       {subTab === "backup" && (
-        <div className="max-w-2xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+        <div className="glass-card w-full space-y-5 rounded-2xl p-6">
           <div className="text-sm font-semibold">{t.configBackupTitle}</div>
           <div className="flex flex-wrap gap-2">
             {(
@@ -658,21 +658,21 @@ export function SettingsView({
                 key={scope}
                 type="button"
                 onClick={() => setExportScope(scope)}
-                className={`rounded-xl border px-3.5 py-2 text-xs font-medium transition ${
+                className={`h-9 rounded-xl border px-3.5 text-xs font-medium transition ${
                   exportScope === scope
-                    ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
-                    : "border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-300"
+                    ? "border-sky-400/70 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                    : "border-slate-200/80 text-slate-600 hover:bg-slate-100/70 dark:border-white/[0.08] dark:text-slate-300 dark:hover:bg-white/[0.06]"
                 }`}
               >
                 {label}
               </button>
             ))}
           </div>
-          <div className="flex flex-wrap gap-2.5 pt-2">
+          <div className="flex flex-wrap gap-2.5 pt-1">
             <button
               type="button"
               onClick={() => void handleExport()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-medium text-white hover:bg-sky-500"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-500 px-4 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition hover:bg-sky-400"
             >
               <Download className="h-3.5 w-3.5" />
               {t.exportConfig}
@@ -680,7 +680,7 @@ export function SettingsView({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+              className="glass-surface inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
             >
               <Upload className="h-3.5 w-3.5" />
               {t.importConfig}
@@ -697,25 +697,25 @@ export function SettingsView({
       )}
 
       {subTab === "diagnostics" && (
-        <div className="grid max-w-4xl grid-cols-1 gap-4">
+        <div className="grid w-full grid-cols-1 gap-4">
           {appInfo && (
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 text-xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="glass-card flex flex-wrap items-center justify-between gap-4 rounded-2xl p-5 text-xs">
               <div className="space-y-1">
                 <div className="text-sm font-semibold">{t.storageInfo}</div>
                 <div>
-                  <span className="text-slate-500">{t.modeLabel}: </span>
+                  <span className="text-slate-500 dark:text-slate-400">{t.modeLabel}: </span>
                   <span className="font-medium">
                     {appInfo.portable_mode ? t.modePortable : t.modeInstalled}
                   </span>
                 </div>
-                <div className="break-all font-mono text-[11px] text-slate-500">
+                <div className="break-all font-mono text-[11px] text-slate-500 dark:text-slate-400">
                   {appInfo.config_path}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => void api.openInExplorer(appInfo.logs_dir)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                className="glass-surface inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
               >
                 <FolderOpen className="h-3.5 w-3.5 text-sky-500" />
                 {t.openLogsFolder}
@@ -724,10 +724,10 @@ export function SettingsView({
           )}
 
           {diagnostics && (
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 text-xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="glass-card space-y-3 rounded-2xl p-5 text-xs">
               <div className="flex items-center justify-between">
                 <div>
-                  <span className="text-slate-500">{t.crashReports}: </span>
+                  <span className="text-slate-500 dark:text-slate-400">{t.crashReports}: </span>
                   <span className="font-mono">
                     {diagnostics.crash_reports.length > 0
                       ? diagnostics.crash_reports.join(", ")
@@ -737,20 +737,83 @@ export function SettingsView({
                 <button
                   type="button"
                   onClick={() => void onReloadAll()}
-                  className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                  className="glass-surface inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
                 >
+                  <RefreshCw className="h-3.5 w-3.5" />
                   {t.refresh}
                 </button>
               </div>
-              <pre className="thin-scroll max-h-56 overflow-auto rounded-xl bg-slate-950 p-3.5 font-mono text-[11px] text-slate-200">
-                {diagnostics.recent_log_lines.length > 0
-                  ? diagnostics.recent_log_lines.join("\n")
-                  : "(no log lines yet)"}
-              </pre>
+              <div className="thin-scroll max-h-64 divide-y divide-slate-200/60 overflow-auto rounded-xl border border-slate-200/70 bg-slate-50/70 dark:divide-white/[0.06] dark:border-white/[0.07] dark:bg-white/[0.025]">
+                {diagnostics.recent_log_lines.length === 0 ? (
+                  <div className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
+                    (no log lines yet)
+                  </div>
+                ) : (
+                  diagnostics.recent_log_lines.map((line, idx) => {
+                    const parsed = parseLogLine(line);
+                    const badgeClass =
+                      parsed.level === "ERROR"
+                        ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                        : parsed.level === "WARN"
+                          ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                          : parsed.level === "INFO"
+                            ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                            : "bg-slate-500/15 text-slate-600 dark:text-slate-300";
+                    return (
+                      <div
+                        key={idx}
+                        className="flex items-baseline gap-2.5 px-3.5 py-2 transition-colors hover:bg-slate-900/[0.025] dark:hover:bg-white/[0.03]"
+                      >
+                        {parsed.timestamp && (
+                          <span className="shrink-0 font-mono text-[11px] text-slate-400 dark:text-slate-500">
+                            {parsed.timestamp}
+                          </span>
+                        )}
+                        {parsed.level && (
+                          <span
+                            className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${badgeClass}`}
+                          >
+                            {parsed.level}
+                          </span>
+                        )}
+                        {parsed.target && (
+                          <span className="hidden shrink-0 font-mono text-[11px] text-slate-500 sm:inline dark:text-slate-400">
+                            {parsed.target}
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1 break-words text-slate-800 dark:text-slate-200">
+                          {parsed.message}
+                        </span>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </div>
           )}
         </div>
       )}
     </div>
   );
+}
+
+function parseLogLine(line: string): {
+  timestamp: string | null;
+  level: string | null;
+  target: string | null;
+  message: string;
+} {
+  const m = line.match(
+    /^(\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})(?:\.\d+)?Z?)\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s+([^:]+):\s*(.*)$/
+  );
+  if (m) {
+    const shortTarget = m[4].split("::").pop() ?? m[4];
+    return {
+      timestamp: m[2],
+      level: m[3],
+      target: shortTarget,
+      message: m[5],
+    };
+  }
+  return { timestamp: null, level: null, target: null, message: line };
 }

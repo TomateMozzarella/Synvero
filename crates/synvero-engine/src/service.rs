@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use synvero_core::{
     AppInfo, AppPreferences, DiagnosticsSummary, ExecutionResult, JobConfig, JobOverview,
     RunRecord, RuntimeJobPhase, RuntimeJobSnapshot, SyncPlan, TriggerConfig,
@@ -12,6 +15,7 @@ pub struct SynveroService {
     paths: AppPaths,
     config_store: ConfigStore,
     db: StateDb,
+    target_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl SynveroService {
@@ -27,7 +31,14 @@ impl SynveroService {
             paths,
             config_store,
             db,
+            target_locks: Mutex::new(HashMap::new()),
         })
+    }
+
+    fn lock_for_target(&self, target_path: &str) -> Arc<Mutex<()>> {
+        let key = target_path.trim().to_ascii_lowercase();
+        let mut map = self.target_locks.lock().unwrap();
+        Arc::clone(map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
     }
 
     pub fn paths(&self) -> &AppPaths {
@@ -349,9 +360,50 @@ impl SynveroService {
         on_progress: Option<crate::executor::ProgressCallback>,
     ) -> Result<ExecutionResult, EngineError> {
         let job = self.find_job(job_id)?;
+        // Serialize concurrent jobs writing to the same target share or drive.
+        let target_lock = self.lock_for_target(&job.target.path);
+        let _guard = target_lock.lock().unwrap();
+
         let source_ep = LocalEndpoint::new(&job.source.path);
         let target_ep = LocalEndpoint::new(&job.target.path);
-        crate::executor::execute_with_endpoints_progress(
+
+        // Optional Wake-on-LAN if target is currently unreachable.
+        if let Some(mac) = job.hooks.wol_mac.as_deref().filter(|s| !s.trim().is_empty()) {
+            let probe = target_ep.probe(
+                job.target.expected_marker_id.as_deref(),
+                job.target.require_marker,
+            );
+            if !probe.is_ready() {
+                if let Err(err) = crate::hooks::send_wol(mac) {
+                    tracing::warn!(job_id = %job.id, error = %err, "Wake-on-LAN failed");
+                } else {
+                    let wait_secs = job.hooks.wol_wait_secs.clamp(1, 120);
+                    for _ in 0..wait_secs {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        if target_ep
+                            .probe(
+                                job.target.expected_marker_id.as_deref(),
+                                job.target.require_marker,
+                            )
+                            .is_ready()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(pre) = job.hooks.pre_sync_command.as_deref() {
+            if let Err(err) = crate::hooks::run_shell_hook("pre_sync", pre, &job.name) {
+                if let Some(on_err) = job.hooks.on_error_command.as_deref() {
+                    let _ = crate::hooks::run_shell_hook("on_error", on_err, &job.name);
+                }
+                return Err(EngineError::HookFailed(err));
+            }
+        }
+
+        let result = crate::executor::execute_with_endpoints_progress(
             &job,
             &source_ep,
             &target_ep,
@@ -359,7 +411,22 @@ impl SynveroService {
             allow_guarded_deletions,
             cancel_flag,
             on_progress,
-        )
+        );
+
+        match &result {
+            Ok(exec) if exec.errors.is_empty() => {
+                if let Some(post) = job.hooks.post_sync_command.as_deref() {
+                    let _ = crate::hooks::run_shell_hook("post_sync", post, &job.name);
+                }
+            }
+            _ => {
+                if let Some(on_err) = job.hooks.on_error_command.as_deref() {
+                    let _ = crate::hooks::run_shell_hook("on_error", on_err, &job.name);
+                }
+            }
+        }
+
+        result
     }
 
     pub fn get_quick_folders(&self) -> Result<Vec<synvero_core::QuickFolderEntry>, EngineError> {
@@ -519,6 +586,11 @@ mod tests {
                 transfer: TransferConfig::default(),
                 trigger: TriggerConfig::default(),
                 conflict_policy: ConflictPolicy::Manual,
+                hooks: synvero_core::HooksConfig::default(),
+                min_free_space_mb: 0,
+                detect_renames: true,
+                app_exit_process: None,
+                trigger_on_resume: false,
                 timestamp_tolerance_secs: 2,
                 enabled: true,
             })
@@ -576,6 +648,11 @@ mod tests {
                 transfer: TransferConfig::default(),
                 trigger: TriggerConfig::default(),
                 conflict_policy: ConflictPolicy::Manual,
+                hooks: synvero_core::HooksConfig::default(),
+                min_free_space_mb: 0,
+                detect_renames: true,
+                app_exit_process: None,
+                trigger_on_resume: false,
                 timestamp_tolerance_secs: 2,
                 enabled: true,
             })

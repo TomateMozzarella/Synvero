@@ -193,6 +193,11 @@ mod tests {
             transfer: synvero_core::TransferConfig::default(),
             trigger: synvero_core::TriggerConfig::default(),
             conflict_policy: synvero_core::ConflictPolicy::default(),
+            hooks: synvero_core::HooksConfig::default(),
+            min_free_space_mb: 100,
+            detect_renames: true,
+            app_exit_process: None,
+            trigger_on_resume: false,
             timestamp_tolerance_secs: 2,
             enabled: true,
         });

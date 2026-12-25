@@ -3,6 +3,7 @@ pub mod model;
 pub mod paths;
 pub mod planner;
 pub mod safety;
+pub mod schedule;
 
 pub use filter::{FilterError, PathFilter};
 pub use model::*;
@@ -12,3 +13,4 @@ pub use paths::{
 };
 pub use planner::build_plan;
 pub use safety::evaluate_safety;
+pub use schedule::{next_scheduled_naive, seconds_until_next_run};

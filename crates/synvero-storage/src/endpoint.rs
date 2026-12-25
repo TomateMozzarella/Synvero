@@ -67,6 +67,14 @@ pub trait Endpoint: Send + Sync {
     /// Deletes a file at `relative_path` permanently.
     fn delete_file(&self, relative_path: &str) -> Result<(), StorageError>;
 
+    /// Renames or moves a file in place within this endpoint.
+    fn rename_file(&self, from_relative: &str, to_relative: &str) -> Result<(), StorageError>;
+
+    /// Returns available free space in bytes on the target filesystem if supported.
+    fn available_space_bytes(&self) -> Option<u64> {
+        None
+    }
+
     /// Deletes a file at `relative_path` applying `policy` (Permanent, RecycleBin, or Versioning).
     fn delete_with_policy(
         &self,

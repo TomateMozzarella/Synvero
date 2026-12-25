@@ -136,6 +136,52 @@ pub enum TriggerConfig {
     Interval {
         every_minutes: u32,
     },
+    /// Calendar schedule (daily at HH:MM, specific weekdays 1=Mon..7=Sun, or days of month 1..31).
+    Schedule {
+        hour: u8,
+        minute: u8,
+        /// 1 = Monday .. 7 = Sunday; empty means every weekday.
+        #[serde(default)]
+        days_of_week: Vec<u8>,
+        /// 1..=31; empty means every day of the month.
+        #[serde(default)]
+        days_of_month: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct HooksConfig {
+    /// Optional MAC address (e.g. "AA:BB:CC:DD:EE:FF") to wake a sleeping NAS via Wake-on-LAN before syncing.
+    #[serde(default)]
+    pub wol_mac: Option<String>,
+    /// Seconds to wait/probe after sending the Wake-on-LAN packet.
+    #[serde(default = "default_wol_wait_secs")]
+    pub wol_wait_secs: u32,
+    /// Optional shell command executed before syncing starts.
+    #[serde(default)]
+    pub pre_sync_command: Option<String>,
+    /// Optional shell command executed after a successful sync.
+    #[serde(default)]
+    pub post_sync_command: Option<String>,
+    /// Optional shell command executed if a sync fails or encounters errors.
+    #[serde(default)]
+    pub on_error_command: Option<String>,
+}
+
+fn default_wol_wait_secs() -> u32 {
+    15
+}
+
+impl Default for HooksConfig {
+    fn default() -> Self {
+        Self {
+            wol_mac: None,
+            wol_wait_secs: default_wol_wait_secs(),
+            pre_sync_command: None,
+            post_sync_command: None,
+            on_error_command: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
@@ -175,11 +221,30 @@ pub struct JobConfig {
     pub trigger: TriggerConfig,
     #[serde(default)]
     pub conflict_policy: ConflictPolicy,
+    #[serde(default)]
+    pub hooks: HooksConfig,
+    /// Minimum free disk space required on the target in MB (0 = disabled).
+    #[serde(default = "default_min_free_space_mb")]
+    #[ts(type = "number")]
+    pub min_free_space_mb: u64,
+    /// Detect renamed/moved files on target and rename in place instead of delete + re-copy.
+    #[serde(default = "default_true")]
+    pub detect_renames: bool,
+    /// Optional process name (e.g. "thunderbird.exe") whose exit triggers a sync.
+    #[serde(default)]
+    pub app_exit_process: Option<String>,
+    /// Trigger an automatic catch-up sync when the computer wakes from sleep/standby.
+    #[serde(default)]
+    pub trigger_on_resume: bool,
     /// Timestamp comparison tolerance in seconds (default 2s for FAT32/exFAT/SMB).
     #[serde(default = "default_timestamp_tolerance_secs")]
     pub timestamp_tolerance_secs: u32,
     #[serde(default = "default_true")]
     pub enabled: bool,
+}
+
+fn default_min_free_space_mb() -> u64 {
+    100
 }
 
 fn default_timestamp_tolerance_secs() -> u32 {
@@ -235,6 +300,7 @@ pub enum ActionKind {
     CopyToTarget,
     UpdateTarget,
     DeleteFromTarget,
+    RenameOnTarget,
     CopyToSource,
     UpdateSource,
     DeleteFromSource,
@@ -281,6 +347,9 @@ pub struct ConflictRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct PlanItem {
     pub relative_path: String,
+    /// Set for `RenameOnTarget` actions: original path on target to rename from.
+    #[serde(default)]
+    pub from_relative_path: Option<String>,
     pub action: ActionKind,
     #[ts(type = "number | null")]
     pub source_size: Option<u64>,
@@ -300,6 +369,8 @@ pub struct PlanSummary {
     pub files_to_copy: u32,
     pub files_to_update: u32,
     pub files_to_delete: u32,
+    #[serde(default)]
+    pub files_to_rename: u32,
     pub conflicts_detected: u32,
     #[ts(type = "number")]
     pub bytes_to_transfer: u64,
@@ -543,9 +614,9 @@ pub struct AppPreferences {
     pub onboarding_completed: bool,
     #[serde(default = "default_true")]
     pub check_updates_on_startup: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub start_on_boot: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub start_minimized_to_tray: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
@@ -570,8 +641,8 @@ impl Default for AppPreferences {
             theme: ThemePreference::System,
             onboarding_completed: false,
             check_updates_on_startup: true,
-            start_on_boot: false,
-            start_minimized_to_tray: false,
+            start_on_boot: true,
+            start_minimized_to_tray: true,
             close_to_tray: true,
             desktop_toasts: true,
             notification_events: NotificationEventsConfig::default(),

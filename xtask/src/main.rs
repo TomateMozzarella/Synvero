@@ -6,11 +6,11 @@ use synvero_core::{
     ActionKind, AppInfo, AppPreferences, ArchivedVersionEntry, BaselineEntry, CompareMethod,
     ConfigExportScope, ConflictKind, ConflictPolicy, ConflictRecord, ConflictResolution,
     DeletionGuardConfig, DeletionPolicy, DiagnosticsSummary, DirectoryEntry, EmailConfig,
-    EndpointConfig, ExecutionResult, FileEntry, FilterConfig, GotifyConfig, JobConfig, JobOverview,
-    LanguagePreference, NotificationEventsConfig, NtfyConfig, PlanItem, PlanSummary, ProbeStatus,
-    QuickFolderEntry, RunErrorItem, RunRecord, RunStatus, RuntimeJobPhase, RuntimeJobSnapshot,
-    SafetyCheck, SyncMode, SyncPlan, SyncProgressEvent, ThemePreference, TransferConfig,
-    TriggerConfig, UpdateCheckResult, WebhookConfig, WebhookFormat,
+    EndpointConfig, ExecutionResult, FileEntry, FilterConfig, GotifyConfig, HooksConfig, JobConfig,
+    JobOverview, LanguagePreference, NotificationEventsConfig, NtfyConfig, PlanItem, PlanSummary,
+    ProbeStatus, QuickFolderEntry, RunErrorItem, RunRecord, RunStatus, RuntimeJobPhase,
+    RuntimeJobSnapshot, SafetyCheck, SyncMode, SyncPlan, SyncProgressEvent, ThemePreference,
+    TransferConfig, TriggerConfig, UpdateCheckResult, WebhookConfig, WebhookFormat,
 };
 use ts_rs::TS;
 
@@ -24,6 +24,7 @@ fn render_ts() -> String {
         DeletionPolicy::decl(),
         TransferConfig::decl(),
         TriggerConfig::decl(),
+        HooksConfig::decl(),
         ConflictPolicy::decl(),
         JobConfig::decl(),
         FileEntry::decl(),

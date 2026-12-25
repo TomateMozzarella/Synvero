@@ -2,6 +2,20 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.6.0] - 2026-12-25
+
+### Added
+- **Calendar Schedules & Standby Resume:** Schedule syncs daily at `HH:MM`, on specific weekdays (`Mon–Sun`), or specific days of the month, plus optional automatic catch-up after wake from sleep/standby.
+- **Rename & Move Detection:** Detects renamed or moved files on the target (`ActionKind::RenameOnTarget`) and renames them in place instead of deleting and re-copying.
+- **Wake-on-LAN & Pre/Post/Error Hooks:** Automatically wake a sleeping Homelab NAS via UDP magic packet (`AA:BB:CC:DD:EE:FF`) before syncing, and run optional pre-sync, post-sync, or on-error shell commands.
+- **Operational Safeguards:** Minimum free disk space check (`min_free_space_mb`) before transfers, *Delete-before-Copy* execution ordering to minimize peak disk usage, per-target serialization locking so concurrent jobs don't thrash the same NAS share, and `[VolumeLabel]\Subpath` drive resolution on Windows.
+
+### Changed & Fixed
+- **Subtle Liquid Glass Theme:** Refined Dark & Light palettes with cool graphite depth, translucent frosted glass cards, and subtle specular edge highlights harmonized with the frosted sky-blue & charcoal Synvero logo.
+- **Windows Taskbar Icon Fix:** Explicitly sets the live Win32 window icon on startup and notifies the Windows shell (`SHChangeNotify`) on install/upgrade so the taskbar and shortcuts always display the new Synvero logo.
+- **UI Alignment & Polish:** Full-width layout across all Settings tabs (including Backup & Import), native structured log viewer in Diagnostics (replacing the dark terminal `<pre>` box), uniform `36px` height for Overview header buttons (`Pause Auto-Sync`, `Refresh`, `New Job`), and exact height parity between Expandable Search and adjacent Segmented Tabs.
+- **Smarter Defaults:** *Start on Windows/OS login* and *Start minimized to System Tray* are now enabled by default for new installations.
+
 ## [0.5.1] - 2026-12-25
 
 ### Added

@@ -47,8 +47,8 @@ const DEFAULT_PREFS: AppPreferences = {
   theme: "system",
   onboarding_completed: true,
   check_updates_on_startup: true,
-  start_on_boot: false,
-  start_minimized_to_tray: false,
+  start_on_boot: true,
+  start_minimized_to_tray: true,
   close_to_tray: true,
   desktop_toasts: true,
   notification_events: {
@@ -370,8 +370,8 @@ export default function App() {
   };
 
   return (
-    <div className="flex h-full overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#0d1117] dark:text-slate-100">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-slate-200/90 bg-white px-4 py-5 dark:border-slate-800 dark:bg-[#161b22]">
+    <div className="synvero-canvas flex h-full overflow-hidden text-slate-900 dark:text-slate-100">
+      <aside className="glass-sidebar flex w-60 shrink-0 flex-col px-4 py-5">
         <div className="mb-6 flex items-center gap-3 px-1.5">
           <img
             src="/synvero-logo.png"
@@ -401,8 +401,8 @@ export default function App() {
               onClick={() => setTab(key)}
               className={`flex w-full items-center justify-between whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium transition ${
                 tab === key
-                  ? "bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
-                  : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70"
+                  ? "bg-sky-500/12 text-sky-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] dark:bg-sky-400/15 dark:text-sky-300"
+                  : "text-slate-600 hover:bg-slate-900/5 dark:text-slate-300 dark:hover:bg-white/[0.06]"
               }`}
             >
               <span className="flex items-center gap-2.5">
@@ -419,7 +419,7 @@ export default function App() {
         </nav>
 
         {appInfo && (
-          <div className="truncate whitespace-nowrap rounded-xl bg-slate-100/80 px-3 py-2 text-[11px] text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
+          <div className="glass-surface truncate whitespace-nowrap rounded-xl px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
             v{appInfo.version} · {appInfo.portable_mode ? "Portable" : "Installed"}
           </div>
         )}
@@ -427,7 +427,7 @@ export default function App() {
 
       <main className="no-scrollbar flex-1 overflow-y-auto px-8 py-6">
         {updateInfo?.update_available && (
-          <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-200">
+          <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-sky-200/80 bg-sky-50/80 px-4 py-2.5 text-xs text-sky-900 backdrop-blur-md dark:border-sky-400/20 dark:bg-sky-500/10 dark:text-sky-200">
             <span>
               <strong>{t.updateAvailable}:</strong> Synvero v{updateInfo.latest_version}
             </span>
@@ -444,19 +444,19 @@ export default function App() {
         )}
 
         {bannerError && (
-          <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
+          <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50/90 px-4 py-2.5 text-xs text-rose-700 backdrop-blur-md dark:border-rose-500/25 dark:bg-rose-500/12 dark:text-rose-300">
             {bannerError}
           </div>
         )}
 
         {bannerInfo && (
-          <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+          <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50/90 px-4 py-2.5 text-xs text-emerald-700 backdrop-blur-md dark:border-emerald-500/25 dark:bg-emerald-500/12 dark:text-emerald-300">
             {bannerInfo}
           </div>
         )}
 
         {lastTransferErrors.length > 0 && (
-          <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50/90 p-4 text-xs text-amber-900 backdrop-blur-md dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200">
             <div className="font-semibold">
               {t.partialErrorsTitle} ({lastTransferErrors.length})
             </div>
@@ -474,14 +474,14 @@ export default function App() {
           <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h1 className="text-2xl font-semibold tracking-tight">{t.navOverview}</h1>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => void handleToggleRuntimePause()}
-                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-medium transition ${
+                  className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 text-xs font-medium transition ${
                     runtimePaused
-                      ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
-                      : "border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-[#161b22] dark:hover:bg-slate-800"
+                      ? "border border-amber-400/50 bg-amber-500/15 text-amber-800 dark:text-amber-200"
+                      : "glass-surface text-slate-700 hover:bg-white/90 dark:text-slate-200 dark:hover:bg-white/[0.1]"
                   }`}
                 >
                   {runtimePaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
@@ -490,7 +490,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void reloadAll()}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium hover:bg-slate-50 dark:border-slate-800 dark:bg-[#161b22] dark:hover:bg-slate-800"
+                  className="glass-surface inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 text-xs font-medium text-slate-700 transition hover:bg-white/90 dark:text-slate-200 dark:hover:bg-white/[0.1]"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
                   {t.refresh}
@@ -501,7 +501,7 @@ export default function App() {
                     setEditingJob(null);
                     setWizardOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-sky-500"
+                  className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-xl bg-sky-500 px-4 text-xs font-semibold text-white shadow-[0_2px_10px_rgba(14,165,233,0.3),inset_0_1px_0_rgba(255,255,255,0.28)] transition hover:bg-sky-400"
                 >
                   <Plus className="h-4 w-4" />
                   {t.newJob}
@@ -510,18 +510,18 @@ export default function App() {
             </div>
 
             <div className="grid grid-cols-3 gap-4">
-              <div className="rounded-2xl border border-slate-200/90 bg-white p-4 dark:border-slate-800 dark:bg-[#161b22]">
-                <div className="text-xs text-slate-500">{t.totalJobs}</div>
+              <div className="glass-card rounded-2xl p-4">
+                <div className="text-xs text-slate-500 dark:text-slate-400">{t.totalJobs}</div>
                 <div className="mt-1 text-2xl font-semibold">{overviews.length}</div>
               </div>
-              <div className="rounded-2xl border border-slate-200/90 bg-white p-4 dark:border-slate-800 dark:bg-[#161b22]">
-                <div className="text-xs text-slate-500">{t.readyTargets}</div>
+              <div className="glass-card rounded-2xl p-4">
+                <div className="text-xs text-slate-500 dark:text-slate-400">{t.readyTargets}</div>
                 <div className="mt-1 text-2xl font-semibold">
                   {readyCount} / {overviews.length}
                 </div>
               </div>
-              <div className="rounded-2xl border border-slate-200/90 bg-white p-4 dark:border-slate-800 dark:bg-[#161b22]">
-                <div className="text-xs text-slate-500">{t.lastRuns}</div>
+              <div className="glass-card rounded-2xl p-4">
+                <div className="text-xs text-slate-500 dark:text-slate-400">{t.lastRuns}</div>
                 <div className="mt-1 text-2xl font-semibold">{runs.length}</div>
               </div>
             </div>
@@ -529,30 +529,27 @@ export default function App() {
             {loading && overviews.length === 0 ? (
               <div className="space-y-3">
                 {[0, 1].map((idx) => (
-                  <div
-                    key={idx}
-                    className="rounded-2xl border border-slate-200/90 bg-white p-5 dark:border-slate-800 dark:bg-[#161b22]"
-                  >
+                  <div key={idx} className="glass-card rounded-2xl p-5">
                     <div className="flex items-start justify-between gap-4">
                       <div className="flex-1 space-y-2.5">
                         <div className="flex items-center gap-2">
-                          <div className="h-5 w-40 animate-pulse rounded-md bg-slate-200 dark:bg-slate-800" />
-                          <div className="h-5 w-16 animate-pulse rounded-full bg-slate-100 dark:bg-slate-800/70" />
+                          <div className="h-5 w-40 animate-pulse rounded-md bg-slate-200 dark:bg-white/10" />
+                          <div className="h-5 w-16 animate-pulse rounded-full bg-slate-100 dark:bg-white/[0.06]" />
                         </div>
-                        <div className="h-3.5 w-72 animate-pulse rounded bg-slate-100 dark:bg-slate-800/70" />
-                        <div className="h-3 w-48 animate-pulse rounded bg-slate-100 dark:bg-slate-800/60" />
+                        <div className="h-3.5 w-72 animate-pulse rounded bg-slate-100 dark:bg-white/[0.06]" />
+                        <div className="h-3 w-48 animate-pulse rounded bg-slate-100 dark:bg-white/[0.05]" />
                       </div>
                       <div className="flex items-center gap-2">
-                        <div className="h-8 w-20 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" />
-                        <div className="h-8 w-24 animate-pulse rounded-lg bg-slate-200 dark:bg-slate-800" />
-                        <div className="h-8 w-8 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" />
+                        <div className="h-8 w-20 animate-pulse rounded-lg bg-slate-100 dark:bg-white/[0.07]" />
+                        <div className="h-8 w-24 animate-pulse rounded-lg bg-slate-200 dark:bg-white/10" />
+                        <div className="h-8 w-8 animate-pulse rounded-lg bg-slate-100 dark:bg-white/[0.07]" />
                       </div>
                     </div>
                   </div>
                 ))}
               </div>
             ) : overviews.length === 0 ? (
-              <div className="animate-handoff flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/70 px-6 py-16 text-center dark:border-slate-800 dark:bg-[#161b22]/50">
+              <div className="glass-card animate-handoff flex flex-col items-center justify-center rounded-2xl border-dashed px-6 py-16 text-center">
                 <img
                   src="/synvero-logo.png"
                   alt="Synvero"
@@ -568,7 +565,7 @@ export default function App() {
                     setEditingJob(null);
                     setWizardOpen(true);
                   }}
-                  className="mt-5 inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500"
+                  className="mt-5 inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-500 px-4 text-sm font-medium text-white shadow-[0_2px_10px_rgba(14,165,233,0.3),inset_0_1px_0_rgba(255,255,255,0.28)] hover:bg-sky-400"
                 >
                   <Plus className="h-4 w-4" />
                   {t.createFirstJob}
@@ -586,7 +583,7 @@ export default function App() {
                   return (
                     <div
                       key={job.id}
-                      className="rounded-2xl border border-slate-200/90 bg-white p-5 transition hover:border-slate-300 dark:border-slate-800 dark:bg-[#161b22] dark:hover:border-slate-700"
+                      className="glass-card rounded-2xl p-5 transition hover:border-sky-400/35"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-4">
                         <div className="min-w-0 flex-1">
@@ -706,7 +703,7 @@ export default function App() {
           <div className="space-y-4">
             <h1 className="text-2xl font-semibold tracking-tight">{t.conflictsTitle}</h1>
             {conflicts.length === 0 ? (
-              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-[#161b22]">
+              <div className="glass-card rounded-2xl p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                 {t.conflictsEmpty}
               </div>
             ) : (
@@ -714,7 +711,7 @@ export default function App() {
                 {conflicts.map((c) => (
                   <div
                     key={c.id}
-                    className="rounded-2xl border border-amber-200 bg-white p-5 dark:border-amber-900/50 dark:bg-[#161b22]"
+                    className="glass-card rounded-2xl !border-amber-400/35 p-5"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-4">
                       <div className="min-w-0">
@@ -722,7 +719,7 @@ export default function App() {
                           <span className="text-xs font-semibold text-sky-600 dark:text-sky-400">
                             {c.job_name}
                           </span>
-                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">
                             {c.kind}
                           </span>
                         </div>
@@ -758,7 +755,7 @@ export default function App() {
                           type="button"
                           disabled={resolvingId === c.id}
                           onClick={() => void handleResolveConflict(c.id, "keep_source")}
-                          className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
+                          className="glass-surface rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-white/90 disabled:opacity-40 dark:hover:bg-white/[0.1]"
                         >
                           {t.keepSourceBtn}
                         </button>
@@ -766,7 +763,7 @@ export default function App() {
                           type="button"
                           disabled={resolvingId === c.id}
                           onClick={() => void handleResolveConflict(c.id, "keep_target")}
-                          className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
+                          className="glass-surface rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-white/90 disabled:opacity-40 dark:hover:bg-white/[0.1]"
                         >
                           {t.keepTargetBtn}
                         </button>
@@ -774,7 +771,7 @@ export default function App() {
                           type="button"
                           disabled={resolvingId === c.id}
                           onClick={() => void handleResolveConflict(c.id, "keep_both")}
-                          className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+                          className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] hover:bg-sky-400 disabled:opacity-40"
                         >
                           {t.keepBothBtn}
                         </button>
@@ -811,13 +808,13 @@ export default function App() {
             </div>
 
             {filteredRuns.length === 0 ? (
-              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-[#161b22]">
+              <div className="glass-card rounded-2xl p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                 {t.activityEmpty}
               </div>
             ) : (
-              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#161b22]">
+              <div className="glass-card overflow-hidden rounded-2xl">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/50">
+                  <thead className="border-b border-slate-200/70 bg-slate-100/50 text-slate-500 dark:border-white/[0.07] dark:bg-white/[0.03] dark:text-slate-400">
                     <tr>
                       <th className="px-4 py-3 font-medium">Job</th>
                       <th className="px-4 py-3 font-medium">Status</th>
@@ -826,16 +823,16 @@ export default function App() {
                       <th className="px-4 py-3 font-medium">Time</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  <tbody className="divide-y divide-slate-200/60 dark:divide-white/[0.06]">
                     {filteredRuns.map((run) => (
-                      <tr key={run.id}>
+                      <tr key={run.id} className="transition-colors hover:bg-slate-900/[0.02] dark:hover:bg-white/[0.03]">
                         <td className="px-4 py-3 font-medium">{run.job_name}</td>
                         <td className="px-4 py-3">{run.status}</td>
                         <td className="px-4 py-3 font-mono">
                           {run.files_copied} / {run.files_updated} / {run.files_deleted}
                         </td>
                         <td className="px-4 py-3">{formatBytes(run.bytes_transferred)}</td>
-                        <td className="px-4 py-3 text-slate-500">
+                        <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
                           {new Date(run.finished_at_ms).toLocaleString()}
                         </td>
                       </tr>

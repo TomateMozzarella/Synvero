@@ -45,6 +45,10 @@ pub enum EngineError {
     },
     #[error("sync blocked by deletion safety guard: {}", .0.reasons.join(" "))]
     BlockedBySafety(SafetyCheck),
+    #[error("insufficient free disk space on target: {available_mb} MB available, {required_mb} MB required")]
+    InsufficientDiskSpace { available_mb: u64, required_mb: u64 },
+    #[error("sync hook failed: {0}")]
+    HookFailed(String),
 }
 
 fn ensure_ready(side: &'static str, status: ProbeStatus) -> Result<(), EngineError> {
@@ -180,6 +184,36 @@ pub fn execute_with_endpoints_progress(
         return Err(EngineError::BlockedBySafety(plan.safety));
     }
 
+    if job.min_free_space_mb > 0 && plan.summary.bytes_to_transfer > 0 {
+        if let Some(avail) = target_ep.available_space_bytes() {
+            let min_bytes = job.min_free_space_mb.saturating_mul(1024 * 1024);
+            let required = plan.summary.bytes_to_transfer.saturating_add(min_bytes);
+            if avail < required {
+                let err = EngineError::InsufficientDiskSpace {
+                    available_mb: avail / (1024 * 1024),
+                    required_mb: required.div_ceil(1024 * 1024),
+                };
+                let record = RunRecord {
+                    id: run_id,
+                    job_id: job.id.clone(),
+                    job_name: job.name.clone(),
+                    mode: job.mode,
+                    started_at_ms,
+                    finished_at_ms: Utc::now().timestamp_millis(),
+                    status: RunStatus::Failed,
+                    files_copied: 0,
+                    files_updated: 0,
+                    files_deleted: 0,
+                    bytes_transferred: 0,
+                    error_count: 1,
+                    message: Some(err.to_string()),
+                };
+                let _ = db.record_run(&record);
+                return Err(err);
+            }
+        }
+    }
+
     let total_files = plan.items.len() as u32;
     let total_bytes = plan.summary.bytes_to_transfer;
     if let Some(cb) = &on_progress {
@@ -201,7 +235,14 @@ pub fn execute_with_endpoints_progress(
         .and_then(BandwidthLimiter::from_kbps);
     let worker_count = (job.transfer.concurrency.clamp(1, 16) as usize).min(plan.items.len().max(1));
 
-    let queue = Mutex::new(VecDeque::from_iter(plan.items.iter()));
+    // Delete-before-Copy & Rename-first ordering minimizes peak disk usage during large mirrors.
+    let mut ordered_items: Vec<&PlanItem> = plan.items.iter().collect();
+    ordered_items.sort_by_key(|item| match item.action {
+        ActionKind::RenameOnTarget => 0u8,
+        ActionKind::DeleteFromTarget | ActionKind::DeleteFromSource => 1u8,
+        _ => 2u8,
+    });
+    let queue = Mutex::new(VecDeque::from(ordered_items));
     let counters = Mutex::new(ExecutionCounters::default());
     let completed_counter = std::sync::atomic::AtomicU32::new(0);
 
@@ -404,6 +445,33 @@ fn execute_single_item(
                 }
             }
         }
+        ActionKind::RenameOnTarget => {
+            if let Some(from) = &item.from_relative_path {
+                let op = || target_ep.rename_file(from, &item.relative_path);
+                match run_with_retry(&job.transfer, op) {
+                    Ok(()) => {
+                        let _ = db.delete_baseline_entry(&job.id, from);
+                        let _ = db.upsert_baseline_entry(
+                            &job.id,
+                            &BaselineEntry {
+                                relative_path: item.relative_path.clone(),
+                                size: item.source_size.unwrap_or(0),
+                                modified_ms: item.source_modified_ms.unwrap_or(now_ms),
+                                hash: None,
+                                synced_at_ms: now_ms,
+                            },
+                        );
+                        counters.lock().unwrap().files_updated += 1;
+                    }
+                    Err(err) => {
+                        counters.lock().unwrap().errors.push(RunErrorItem {
+                            relative_path: item.relative_path.clone(),
+                            message: err.to_string(),
+                        });
+                    }
+                }
+            }
+        }
         ActionKind::DeleteFromSource => {
             let op = || source_ep.delete_with_policy(&item.relative_path, &job.deletion_policy);
             match run_with_retry(&job.transfer, op) {
@@ -593,6 +661,11 @@ mod tests {
             transfer: TransferConfig::default(),
             trigger: synvero_core::TriggerConfig::default(),
             conflict_policy: synvero_core::ConflictPolicy::default(),
+            hooks: synvero_core::HooksConfig::default(),
+            min_free_space_mb: 0,
+            detect_renames: true,
+            app_exit_process: None,
+            trigger_on_resume: false,
             timestamp_tolerance_secs: 2,
             enabled: true,
         }

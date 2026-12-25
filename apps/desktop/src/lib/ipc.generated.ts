@@ -39,11 +39,57 @@ debounce_secs: number,
 /**
  * Optional periodic catch-up scan interval in minutes (0 = disabled).
  */
-fallback_scan_minutes: number, } | { "kind": "interval", every_minutes: number, };
+fallback_scan_minutes: number, } | { "kind": "interval", every_minutes: number, } | { "kind": "schedule", hour: number, minute: number, 
+/**
+ * 1 = Monday .. 7 = Sunday; empty means every weekday.
+ */
+days_of_week: Array<number>, 
+/**
+ * 1..=31; empty means every day of the month.
+ */
+days_of_month: Array<number>, };
+
+export type HooksConfig = { 
+/**
+ * Optional MAC address (e.g. "AA:BB:CC:DD:EE:FF") to wake a sleeping NAS via Wake-on-LAN before syncing.
+ */
+wol_mac: string | null, 
+/**
+ * Seconds to wait/probe after sending the Wake-on-LAN packet.
+ */
+wol_wait_secs: number, 
+/**
+ * Optional shell command executed before syncing starts.
+ */
+pre_sync_command: string | null, 
+/**
+ * Optional shell command executed after a successful sync.
+ */
+post_sync_command: string | null, 
+/**
+ * Optional shell command executed if a sync fails or encounters errors.
+ */
+on_error_command: string | null, };
 
 export type ConflictPolicy = "manual" | "keep_newest" | "keep_source" | "keep_target" | "keep_both";
 
-export type JobConfig = { id: string, name: string, source: EndpointConfig, target: EndpointConfig, mode: SyncMode, compare_method: CompareMethod, filters: FilterConfig, deletion_guard: DeletionGuardConfig, deletion_policy: DeletionPolicy, transfer: TransferConfig, trigger: TriggerConfig, conflict_policy: ConflictPolicy, 
+export type JobConfig = { id: string, name: string, source: EndpointConfig, target: EndpointConfig, mode: SyncMode, compare_method: CompareMethod, filters: FilterConfig, deletion_guard: DeletionGuardConfig, deletion_policy: DeletionPolicy, transfer: TransferConfig, trigger: TriggerConfig, conflict_policy: ConflictPolicy, hooks: HooksConfig, 
+/**
+ * Minimum free disk space required on the target in MB (0 = disabled).
+ */
+min_free_space_mb: number, 
+/**
+ * Detect renamed/moved files on target and rename in place instead of delete + re-copy.
+ */
+detect_renames: boolean, 
+/**
+ * Optional process name (e.g. "thunderbird.exe") whose exit triggers a sync.
+ */
+app_exit_process: string | null, 
+/**
+ * Trigger an automatic catch-up sync when the computer wakes from sleep/standby.
+ */
+trigger_on_resume: boolean, 
 /**
  * Timestamp comparison tolerance in seconds (default 2s for FAT32/exFAT/SMB).
  */
@@ -55,7 +101,7 @@ export type BaselineEntry = { relative_path: string, size: number, modified_ms: 
 
 export type ProbeStatus = { "status": "ready", marker_id: string | null, } | { "status": "target_unavailable", reason: string, } | { "status": "target_identity_mismatch", expected: string, actual: string | null, };
 
-export type ActionKind = "copy_to_target" | "update_target" | "delete_from_target" | "copy_to_source" | "update_source" | "delete_from_source" | "keep_both" | "conflict";
+export type ActionKind = "copy_to_target" | "update_target" | "delete_from_target" | "rename_on_target" | "copy_to_source" | "update_source" | "delete_from_source" | "keep_both" | "conflict";
 
 export type ConflictKind = "both_modified" | "both_created_different" | "modified_on_source_deleted_on_target" | "deleted_on_source_modified_on_target";
 
@@ -63,9 +109,13 @@ export type ConflictResolution = "keep_source" | "keep_target" | "keep_both";
 
 export type ConflictRecord = { id: string, job_id: string, job_name: string, relative_path: string, kind: ConflictKind, source_size: number | null, source_modified_ms: number | null, target_size: number | null, target_modified_ms: number | null, detected_at_ms: number, };
 
-export type PlanItem = { relative_path: string, action: ActionKind, source_size: number | null, target_size: number | null, source_modified_ms: number | null, target_modified_ms: number | null, conflict_kind: ConflictKind | null, reason: string, };
+export type PlanItem = { relative_path: string, 
+/**
+ * Set for `RenameOnTarget` actions: original path on target to rename from.
+ */
+from_relative_path: string | null, action: ActionKind, source_size: number | null, target_size: number | null, source_modified_ms: number | null, target_modified_ms: number | null, conflict_kind: ConflictKind | null, reason: string, };
 
-export type PlanSummary = { total_actions: number, files_to_copy: number, files_to_update: number, files_to_delete: number, conflicts_detected: number, bytes_to_transfer: number, unchanged_files: number, };
+export type PlanSummary = { total_actions: number, files_to_copy: number, files_to_update: number, files_to_delete: number, files_to_rename: number, conflicts_detected: number, bytes_to_transfer: number, unchanged_files: number, };
 
 export type SafetyCheck = { blocked: boolean, reasons: Array<string>, delete_count: number, delete_percent: number, };
 

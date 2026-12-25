@@ -180,4 +180,16 @@ impl Endpoint for MockEndpoint {
         self.state.lock().unwrap().files.remove(&norm);
         Ok(())
     }
+
+    fn rename_file(&self, from_relative: &str, to_relative: &str) -> Result<(), StorageError> {
+        let from = normalize_relative_path(from_relative)?;
+        let to = normalize_relative_path(to_relative)?;
+        let mut state = self.state.lock().unwrap();
+        let entry = state
+            .files
+            .remove(&from)
+            .ok_or(StorageError::NotFound(from))?;
+        state.files.insert(to, entry);
+        Ok(())
+    }
 }

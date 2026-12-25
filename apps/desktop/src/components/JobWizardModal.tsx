@@ -55,7 +55,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
   );
 
   const initialTrigger = initialJob?.trigger ?? { kind: "realtime" as const, debounce_secs: 4, fallback_scan_minutes: 15 };
-  const [triggerKind, setTriggerKind] = useState<"manual" | "realtime" | "interval">(
+  const [triggerKind, setTriggerKind] = useState<"manual" | "realtime" | "interval" | "schedule">(
     initialTrigger.kind
   );
   const [debounceSecs, setDebounceSecs] = useState(
@@ -67,6 +67,22 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
   const [everyMinutes, setEveryMinutes] = useState(
     initialTrigger.kind === "interval" ? initialTrigger.every_minutes : 30
   );
+  const [scheduleTime, setScheduleTime] = useState(() => {
+    if (initialTrigger.kind === "schedule") {
+      return `${String(initialTrigger.hour).padStart(2, "0")}:${String(initialTrigger.minute).padStart(2, "0")}`;
+    }
+    return "21:00";
+  });
+  const [scheduleWeekdays, setScheduleWeekdays] = useState<number[]>(
+    initialTrigger.kind === "schedule" ? initialTrigger.days_of_week : []
+  );
+  const [triggerOnResume, setTriggerOnResume] = useState(initialJob?.trigger_on_resume ?? false);
+  const [detectRenames, setDetectRenames] = useState(initialJob?.detect_renames ?? true);
+  const [minFreeSpaceMb, setMinFreeSpaceMb] = useState(initialJob?.min_free_space_mb ?? 100);
+  const [wolMac, setWolMac] = useState(initialJob?.hooks?.wol_mac ?? "");
+  const [preSyncCmd, setPreSyncCmd] = useState(initialJob?.hooks?.pre_sync_command ?? "");
+  const [postSyncCmd, setPostSyncCmd] = useState(initialJob?.hooks?.post_sync_command ?? "");
+  const [onErrorCmd, setOnErrorCmd] = useState(initialJob?.hooks?.on_error_command ?? "");
 
   const [excludesText, setExcludesText] = useState(
     (initialJob?.filters.exclude_globs ?? DEFAULT_EXCLUDES).join("\n")
@@ -132,6 +148,16 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
         every_minutes: Math.max(1, Number(everyMinutes) || 30),
       };
     }
+    if (triggerKind === "schedule") {
+      const [hStr, mStr] = scheduleTime.split(":");
+      return {
+        kind: "schedule",
+        hour: Math.min(23, Math.max(0, Number(hStr) || 0)),
+        minute: Math.min(59, Math.max(0, Number(mStr) || 0)),
+        days_of_week: scheduleWeekdays,
+        days_of_month: [],
+      };
+    }
     return { kind: "manual" };
   };
 
@@ -188,6 +214,17 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
         },
         trigger: buildTrigger(),
         conflict_policy: conflictPolicy,
+        hooks: {
+          wol_mac: wolMac.trim() || null,
+          wol_wait_secs: initialJob?.hooks?.wol_wait_secs ?? 15,
+          pre_sync_command: preSyncCmd.trim() || null,
+          post_sync_command: postSyncCmd.trim() || null,
+          on_error_command: onErrorCmd.trim() || null,
+        },
+        min_free_space_mb: Math.max(0, Number(minFreeSpaceMb) || 0),
+        detect_renames: detectRenames,
+        app_exit_process: initialJob?.app_exit_process ?? null,
+        trigger_on_resume: triggerOnResume,
         timestamp_tolerance_secs: initialJob?.timestamp_tolerance_secs ?? 2,
         enabled: initialJob?.enabled ?? true,
       };
@@ -397,11 +434,12 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                 <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
                   {t.triggerLabel}
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-4 gap-2">
                   {(
                     [
                       ["realtime", t.triggerRealtime],
                       ["interval", t.triggerInterval],
+                      ["schedule", t.triggerSchedule],
                       ["manual", t.triggerManual],
                     ] as const
                   ).map(([val, label]) => (
@@ -409,7 +447,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                       key={val}
                       type="button"
                       onClick={() => setTriggerKind(val)}
-                      className={`rounded-lg border px-2.5 py-2 text-xs font-medium ${
+                      className={`rounded-lg border px-2 py-2 text-xs font-medium ${
                         triggerKind === val
                           ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
                           : "border-slate-200 dark:border-slate-800"
@@ -457,6 +495,60 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                       value={everyMinutes}
                       onChange={(e) => setEveryMinutes(Number(e.target.value))}
                       className="w-36 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                )}
+                {triggerKind === "schedule" && (
+                  <div className="mt-3 space-y-2.5">
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-500">{t.scheduleTime}</label>
+                      <input
+                        type="time"
+                        value={scheduleTime}
+                        onChange={(e) => setScheduleTime(e.target.value)}
+                        className="w-36 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </div>
+                    <div>
+                      <div className="mb-1 text-xs text-slate-500">{t.scheduleWeekdays}</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(language === "de"
+                          ? ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+                          : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                        ).map((dayLabel, idx) => {
+                          const dayNum = idx + 1;
+                          const active = scheduleWeekdays.includes(dayNum);
+                          return (
+                            <button
+                              key={dayNum}
+                              type="button"
+                              onClick={() =>
+                                setScheduleWeekdays((prev) =>
+                                  prev.includes(dayNum)
+                                    ? prev.filter((d) => d !== dayNum)
+                                    : [...prev, dayNum].sort()
+                                )
+                              }
+                              className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                                active
+                                  ? "border-sky-500 bg-sky-500 text-white"
+                                  : "border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-300"
+                              }`}
+                            >
+                              {dayLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {triggerKind !== "manual" && (
+                  <div className="mt-3 border-t border-slate-100 pt-3 dark:border-slate-800">
+                    <Toggle
+                      checked={triggerOnResume}
+                      onChange={setTriggerOnResume}
+                      label={t.triggerOnResume}
                     />
                   </div>
                 )}
@@ -631,6 +723,63 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                           value={maxRetries}
                           onChange={(e) => setMaxRetries(Number(e.target.value))}
                           className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        />
+                      </div>
+                    </div>
+
+                    <Toggle
+                      checked={detectRenames}
+                      onChange={setDetectRenames}
+                      label={t.detectRenames}
+                    />
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs text-slate-500">
+                          {t.minFreeSpaceMb}
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={minFreeSpaceMb}
+                          onChange={(e) => setMinFreeSpaceMb(Number(e.target.value))}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs text-slate-500">{t.wolMac}</label>
+                        <input
+                          value={wolMac}
+                          onChange={(e) => setWolMac(e.target.value)}
+                          placeholder="AA:BB:CC:DD:EE:FF"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                      <div>
+                        <label className="mb-1 block text-xs text-slate-500">{t.preSyncCmd}</label>
+                        <input
+                          value={preSyncCmd}
+                          onChange={(e) => setPreSyncCmd(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs text-slate-500">{t.postSyncCmd}</label>
+                        <input
+                          value={postSyncCmd}
+                          onChange={(e) => setPostSyncCmd(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs text-slate-500">{t.onErrorCmd}</label>
+                        <input
+                          value={onErrorCmd}
+                          onChange={(e) => setOnErrorCmd(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                         />
                       </div>
                     </div>

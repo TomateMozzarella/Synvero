@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod executor;
+pub mod hooks;
 pub mod notifications;
 pub mod notify_ntfy;
 pub mod runtime;

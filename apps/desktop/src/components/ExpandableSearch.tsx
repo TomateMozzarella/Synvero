@@ -14,10 +14,10 @@ export function ExpandableSearch({ value, onChange, placeholder }: Props) {
 
   return (
     <div
-      className={`relative flex items-center overflow-hidden rounded-xl border bg-white transition-[width,border-color] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] dark:bg-[#161b22] ${
+      className={`glass-surface relative flex h-9 items-center overflow-hidden rounded-xl transition-[width,border-color] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
         expanded
-          ? "w-56 border-sky-500/70"
-          : "w-9 border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700"
+          ? "w-60 !border-sky-400/70"
+          : "w-9 hover:!border-sky-400/40"
       }`}
     >
       <button
@@ -27,9 +27,9 @@ export function ExpandableSearch({ value, onChange, placeholder }: Props) {
           inputRef.current?.focus();
         }}
         title={placeholder}
-        className="flex h-8 w-9 shrink-0 items-center justify-center text-slate-400 hover:text-sky-500"
+        className="flex h-full w-9 shrink-0 items-center justify-center text-slate-500 transition-colors hover:text-sky-500 dark:text-slate-300 dark:hover:text-sky-400"
       >
-        <Search className="h-3.5 w-3.5" />
+        <Search className="h-4 w-4" />
       </button>
       <input
         ref={inputRef}
@@ -38,7 +38,7 @@ export function ExpandableSearch({ value, onChange, placeholder }: Props) {
         onBlur={() => setFocused(false)}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className={`h-8 bg-transparent pr-7 text-xs outline-none transition-opacity duration-150 ${
+        className={`h-full bg-transparent pr-7 text-xs outline-none transition-opacity duration-150 ${
           expanded ? "w-full opacity-100" : "w-0 opacity-0"
         }`}
       />
@@ -51,7 +51,7 @@ export function ExpandableSearch({ value, onChange, placeholder }: Props) {
           }}
           className="absolute right-2 rounded p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
         >
-          <X className="h-3 w-3" />
+          <X className="h-3.5 w-3.5" />
         </button>
       )}
     </div>

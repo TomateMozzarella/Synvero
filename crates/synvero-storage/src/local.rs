@@ -349,6 +349,78 @@ impl Endpoint for LocalEndpoint {
             }),
         }
     }
+
+    fn rename_file(&self, from_relative: &str, to_relative: &str) -> Result<(), StorageError> {
+        let from_path = self.resolve_relative(from_relative)?;
+        let to_path = self.resolve_relative(to_relative)?;
+        if let Some(parent) = to_path.parent() {
+            fs::create_dir_all(parent).map_err(|source| StorageError::Io {
+                path: parent.display().to_string(),
+                source,
+            })?;
+        }
+        replace_file(&from_path, &to_path).map_err(|source| StorageError::Io {
+            path: format!("{} -> {}", from_path.display(), to_path.display()),
+            source,
+        })
+    }
+
+    fn available_space_bytes(&self) -> Option<u64> {
+        query_available_space_bytes(&self.root)
+    }
+}
+
+#[cfg(windows)]
+fn query_available_space_bytes(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            directory_name: *const u16,
+            free_bytes_available: *mut u64,
+            total_bytes: *mut u64,
+            total_free_bytes: *mut u64,
+        ) -> i32;
+    }
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free_avail: u64 = 0;
+    let mut total: u64 = 0;
+    let mut total_free: u64 = 0;
+    // SAFETY: `wide` is a NUL-terminated UTF-16 string and output pointers are valid stack locals.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_avail,
+            &mut total,
+            &mut total_free,
+        )
+    };
+    if ok != 0 {
+        Some(free_avail)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn query_available_space_bytes(path: &Path) -> Option<u64> {
+    let output = std::process::Command::new("df")
+        .arg("-kP")
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let data_line = stdout.lines().nth(1)?;
+    let avail_kb: u64 = data_line.split_whitespace().nth(3)?.parse().ok()?;
+    Some(avail_kb.saturating_mul(1024))
 }
 
 fn split_stem_and_ext(file_name: &str) -> (&str, Option<&str>) {
@@ -482,9 +554,82 @@ fn ms_to_system_time(ms: i64) -> SystemTime {
     }
 }
 
+/// Parses `[VolumeLabel]\Subpath` (or `[VolumeLabel]/Subpath`) syntax for removable USB drives
+/// whose drive letters may change between reconnects.
+pub fn parse_volume_label_path(raw: &str) -> Option<(&str, &str)> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix('[')?;
+    let end = rest.find(']')?;
+    let label = rest[..end].trim();
+    if label.is_empty() {
+        return None;
+    }
+    let after = rest[end + 1..].trim_start_matches(['\\', '/']);
+    Some((label, after))
+}
+
+#[cfg(windows)]
+fn resolve_volume_label_root(label: &str) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+
+    extern "system" {
+        fn GetVolumeInformationW(
+            root_path_name: *const u16,
+            volume_name_buffer: *mut u16,
+            volume_name_size: u32,
+            volume_serial_number: *mut u32,
+            maximum_component_length: *mut u32,
+            file_system_flags: *mut u32,
+            file_system_name_buffer: *mut u16,
+            file_system_name_size: u32,
+        ) -> i32;
+    }
+
+    for letter in b'A'..=b'Z' {
+        let drive = format!("{}:\\", letter as char);
+        let wide_drive: Vec<u16> = std::ffi::OsStr::new(&drive)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut vol_buf = [0u16; 261];
+        // SAFETY: `wide_drive` is NUL-terminated UTF-16 and `vol_buf` has capacity 261 UTF-16 units.
+        let ok = unsafe {
+            GetVolumeInformationW(
+                wide_drive.as_ptr(),
+                vol_buf.as_mut_ptr(),
+                vol_buf.len() as u32,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if ok != 0 {
+            let nul_pos = vol_buf.iter().position(|&c| c == 0).unwrap_or(vol_buf.len());
+            let found = String::from_utf16_lossy(&vol_buf[..nul_pos]);
+            if found.eq_ignore_ascii_case(label) {
+                return Some(PathBuf::from(drive));
+            }
+        }
+    }
+    None
+}
+
 #[cfg(windows)]
 fn normalize_root_path(path: PathBuf) -> PathBuf {
     let raw = path.to_string_lossy();
+    if let Some((label, sub)) = parse_volume_label_path(&raw) {
+        if let Some(mut drive_root) = resolve_volume_label_root(label) {
+            if !sub.is_empty() {
+                for seg in sub.split(['\\', '/']).filter(|s| !s.is_empty()) {
+                    drive_root.push(seg);
+                }
+            }
+            return normalize_root_path(drive_root);
+        }
+        return path;
+    }
     if raw.starts_with(r"\\?\") {
         return path;
     }

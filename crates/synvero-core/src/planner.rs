@@ -127,6 +127,10 @@ pub fn build_plan(
         }
     }
 
+    if job.detect_renames {
+        detect_target_renames(source, target, tolerance_ms, &mut items, &mut summary);
+    }
+
     summary.total_actions = items.len() as u32;
     let total_reference_files = match job.mode {
         SyncMode::TwoWay => source.len().max(target.len()),
@@ -491,6 +495,106 @@ fn emit_conflict(
     }
 }
 
+fn detect_target_renames(
+    source: &BTreeMap<String, FileEntry>,
+    target: &BTreeMap<String, FileEntry>,
+    tolerance_ms: i64,
+    items: &mut Vec<PlanItem>,
+    summary: &mut PlanSummary,
+) {
+    // Collect indices of DeleteFromTarget and CopyToTarget candidates.
+    let mut delete_indices: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            if item.action == ActionKind::DeleteFromTarget {
+                Some(idx)
+            } else {
+                None
+            }
+        })
+        .collect();
+    if delete_indices.is_empty() {
+        return;
+    }
+
+    let mut matched_deletes = BTreeSet::new();
+    let mut matched_copies = BTreeSet::new();
+    let mut renames: Vec<PlanItem> = Vec::new();
+
+    for (copy_idx, copy_item) in items.iter().enumerate() {
+        if copy_item.action != ActionKind::CopyToTarget {
+            continue;
+        }
+        let Some(src_entry) = source.get(&copy_item.relative_path) else {
+            continue;
+        };
+        if src_entry.size == 0 {
+            continue;
+        }
+
+        let mut best_del_pos: Option<usize> = None;
+        for (pos, &del_idx) in delete_indices.iter().enumerate() {
+            if matched_deletes.contains(&del_idx) {
+                continue;
+            }
+            let del_item = &items[del_idx];
+            let Some(dst_entry) = target.get(&del_item.relative_path) else {
+                continue;
+            };
+            if dst_entry.size != src_entry.size {
+                continue;
+            }
+            let same_content = match (&src_entry.hash, &dst_entry.hash) {
+                (Some(sh), Some(dh)) => sh == dh,
+                _ => (src_entry.modified_ms - dst_entry.modified_ms).abs() <= tolerance_ms,
+            };
+            if same_content {
+                best_del_pos = Some(pos);
+                break;
+            }
+        }
+
+        if let Some(pos) = best_del_pos {
+            let del_idx = delete_indices.remove(pos);
+            let old_path = items[del_idx].relative_path.clone();
+            let dst_entry = target.get(&old_path);
+            matched_deletes.insert(del_idx);
+            matched_copies.insert(copy_idx);
+
+            summary.files_to_copy = summary.files_to_copy.saturating_sub(1);
+            summary.files_to_delete = summary.files_to_delete.saturating_sub(1);
+            summary.bytes_to_transfer = summary.bytes_to_transfer.saturating_sub(src_entry.size);
+            summary.files_to_rename += 1;
+
+            renames.push(PlanItem {
+                relative_path: copy_item.relative_path.clone(),
+                from_relative_path: Some(old_path.clone()),
+                action: ActionKind::RenameOnTarget,
+                source_size: Some(src_entry.size),
+                target_size: dst_entry.map(|d| d.size),
+                source_modified_ms: Some(src_entry.modified_ms),
+                target_modified_ms: dst_entry.map(|d| d.modified_ms),
+                conflict_kind: None,
+                reason: format!("Renamed/moved from {old_path}"),
+            });
+        }
+    }
+
+    if renames.is_empty() {
+        return;
+    }
+
+    let mut filtered = Vec::with_capacity(items.len() - matched_deletes.len());
+    for (idx, item) in items.drain(..).enumerate() {
+        if !matched_deletes.contains(&idx) && !matched_copies.contains(&idx) {
+            filtered.push(item);
+        }
+    }
+    filtered.extend(renames);
+    *items = filtered;
+}
+
 fn make_item(
     rel_path: &str,
     action: ActionKind,
@@ -501,6 +605,7 @@ fn make_item(
 ) -> PlanItem {
     PlanItem {
         relative_path: rel_path.to_string(),
+        from_relative_path: None,
         action,
         source_size: src.map(|e| e.size),
         target_size: dst.map(|e| e.size),
@@ -560,8 +665,8 @@ fn compare_mtime(a_ms: i64, b_ms: i64, tolerance_ms: i64) -> Option<String> {
 mod tests {
     use super::*;
     use crate::model::{
-        DeletionGuardConfig, DeletionPolicy, EndpointConfig, FilterConfig, TransferConfig,
-        TriggerConfig,
+        DeletionGuardConfig, DeletionPolicy, EndpointConfig, FilterConfig, HooksConfig,
+        TransferConfig, TriggerConfig,
     };
 
     fn sample_job(mode: SyncMode) -> JobConfig {
@@ -586,6 +691,11 @@ mod tests {
             transfer: TransferConfig::default(),
             trigger: TriggerConfig::default(),
             conflict_policy: ConflictPolicy::Manual,
+            hooks: HooksConfig::default(),
+            min_free_space_mb: 0,
+            detect_renames: true,
+            app_exit_process: None,
+            trigger_on_resume: false,
             timestamp_tolerance_secs: 2,
             enabled: true,
         }
@@ -601,6 +711,25 @@ mod tests {
                 hash: None,
             },
         )
+    }
+
+    #[test]
+    fn mirror_mode_detects_renamed_file_in_place() {
+        let job = sample_job(SyncMode::Mirror);
+        let source = BTreeMap::from([entry("docs/renamed.pdf", 4096, 1_700_000_000_000)]);
+        let target = BTreeMap::from([entry("docs/original.pdf", 4096, 1_700_000_000_000)]);
+        let plan = build_plan(&job, &source, &target, &BTreeMap::new());
+        assert_eq!(plan.summary.files_to_rename, 1);
+        assert_eq!(plan.summary.files_to_copy, 0);
+        assert_eq!(plan.summary.files_to_delete, 0);
+        assert_eq!(plan.summary.bytes_to_transfer, 0);
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.items[0].action, ActionKind::RenameOnTarget);
+        assert_eq!(
+            plan.items[0].from_relative_path.as_deref(),
+            Some("docs/original.pdf")
+        );
+        assert_eq!(plan.items[0].relative_path, "docs/renamed.pdf");
     }
 
     fn base_entry(path: &str, size: u64, modified_ms: i64) -> (String, BaselineEntry) {

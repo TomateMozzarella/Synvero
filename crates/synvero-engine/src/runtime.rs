@@ -199,14 +199,50 @@ fn run_job_loop(
         _ => None,
     };
 
-    // Perform an initial catch-up check shortly after startup.
-    let mut pending_sync = true;
+    let mut next_scheduled_at: Option<Instant> = match &job.trigger {
+        TriggerConfig::Schedule {
+            hour,
+            minute,
+            days_of_week,
+            days_of_month,
+        } => synvero_core::seconds_until_next_run(
+            chrono::Local::now(),
+            *hour,
+            *minute,
+            days_of_week,
+            days_of_month,
+        )
+        .map(|secs| Instant::now() + Duration::from_secs(secs)),
+        _ => None,
+    };
+
+    // Perform an initial catch-up check shortly after startup (except for calendar schedules).
+    let mut pending_sync = !matches!(job.trigger, TriggerConfig::Schedule { .. });
     let mut last_fs_change: Option<Instant> = None;
     let mut last_periodic_run = Instant::now();
+    let mut last_wall = std::time::SystemTime::now();
+    let mut last_mono = Instant::now();
     let mut reconnect_attempt: u32 = 0;
     let mut next_retry_at: Option<Instant> = None;
 
     while !stop.load(Ordering::Relaxed) {
+        // Detect standby/sleep resume via wall-clock jump vs monotonic clock.
+        if job.trigger_on_resume {
+            let now_wall = std::time::SystemTime::now();
+            let now_mono = Instant::now();
+            let wall_delta = now_wall
+                .duration_since(last_wall)
+                .unwrap_or(Duration::ZERO);
+            let mono_delta = now_mono.duration_since(last_mono);
+            if wall_delta > mono_delta + Duration::from_secs(30) {
+                tracing::info!(job_id = %job.id, "Standby resume detected; triggering catch-up sync");
+                pending_sync = true;
+                next_retry_at = None;
+            }
+            last_wall = now_wall;
+            last_mono = now_mono;
+        }
+
         // Drain any file watcher events.
         while rx.try_recv().is_ok() {
             pending_sync = true;
@@ -223,6 +259,26 @@ fn run_job_loop(
             if last_periodic_run.elapsed() >= interval {
                 pending_sync = true;
                 last_periodic_run = Instant::now();
+            }
+        }
+
+        if let TriggerConfig::Schedule {
+            hour,
+            minute,
+            days_of_week,
+            days_of_month,
+        } = &job.trigger
+        {
+            if next_scheduled_at.is_some_and(|t| Instant::now() >= t) {
+                pending_sync = true;
+                next_scheduled_at = synvero_core::seconds_until_next_run(
+                    chrono::Local::now(),
+                    *hour,
+                    *minute,
+                    days_of_week,
+                    days_of_month,
+                )
+                .map(|secs| Instant::now() + Duration::from_secs(secs));
             }
         }
 
@@ -449,6 +505,11 @@ mod tests {
                     fallback_scan_minutes: 0,
                 },
                 conflict_policy: synvero_core::ConflictPolicy::default(),
+                hooks: synvero_core::HooksConfig::default(),
+                min_free_space_mb: 0,
+                detect_renames: true,
+                app_exit_process: None,
+                trigger_on_resume: false,
                 timestamp_tolerance_secs: 2,
                 enabled: true,
             })

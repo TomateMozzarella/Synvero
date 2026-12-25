@@ -6,6 +6,11 @@
   Sleep 300
 !macroend
 
+!macro NSIS_HOOK_POSTINSTALL
+  ; Ask Windows shell to refresh shortcut icons after upgrade (without restarting Explorer).
+  System::Call 'shell32.dll::SHChangeNotify(l, l, i, i) v (0x08000000, 0, 0, 0)'
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
   ; Stop running Synvero instance before removing binaries.
   nsExec::ExecToLog 'taskkill /IM synvero.exe /T'

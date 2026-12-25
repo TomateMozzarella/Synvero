@@ -293,10 +293,10 @@ MOCK_INIT_SCRIPT = r"""
           };
         case "check_for_updates":
           return {
-            current_version: "0.5.1",
-            latest_version: "0.5.1",
+            current_version: "0.6.0",
+            latest_version: "0.6.0",
             update_available: false,
-            release_url: "https://github.com/TomateMozzarella/Synvero/releases/tag/v0.5.1",
+            release_url: "https://github.com/TomateMozzarella/Synvero/releases/tag/v0.6.0",
             release_notes: "",
           };
         case "list_conflicts":
