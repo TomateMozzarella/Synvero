@@ -29,15 +29,29 @@
 - Configurable per-job conflict policies (`Manual`, `KeepNewest`, `KeepSource`, `KeepTarget`, `KeepBoth`)
 - Persistent SQLite `conflicts` table and dedicated Conflict Center UI with one-click resolution (*Keep Source* / *Keep Target* / *Keep Both*)
 
-## v0.5.0 — UX Polish, Live Progress, Update Checker & Everyday Quality-of-Life
-- **Live Sync Progress & Cancel:** Real-time progress bar, current file, throughput (MB/s), remaining time (ETA), and graceful cancellation token.
-- **GitHub Update Checker:** Opt-in/non-intrusive check against GitHub Releases (`TomateMozzarella/Synvero`) with in-app notification & changelog link when a newer version is available.
-- **Single-Instance Lock:** Re-launching `synvero.exe` while already running in the tray focuses the existing window instead of spawning a second instance.
-- **In-App Version Browser:** Browse `.synvero-versions/` directly inside Synvero and restore any archived version with one click.
-- **Native Windows Toast Notifications:** Local desktop notifications for errors, conflicts, reconnects, and updates alongside `ntfy`.
-- **Explorer Shortcuts & Activity Filtering:** One-click "Open log folder / source / target in Explorer" buttons, plus search & status filters in Activity History.
-- **First-Run Onboarding Wizard:** Quick initial setup for language (EN/DE), theme (System/Dark/Light), and Autostart/Tray behavior.
-- **UI Redesign Pass:** Comprehensive layout and visual polish based on real-world Windows 11 testing feedback.
+## v0.5.0 — Redesign, UX Polish, Notifications, Installer & Quality-of-Life
+- **Brand & Icons:**
+  - Redesigned modern Synvero logo (SVG + high-res PNGs + multi-size BMP/PNG Windows `.ico` for `16..256px` so `.exe`, Taskbar, Tray, and Installer all display the icon crisply).
+- **UI & Layout Redesign:**
+  - Zero layout shifts when switching English ↔ German (fixed containers, no unintended line wraps).
+  - Clean, scrollbar-free main screens (thin Windows-11-style scrollbars only inside large lists like Preview/Logs).
+  - Settings organized into clean tabs (**General**, **Notifications**, **Backup & Import**, **Diagnostics**).
+  - Modern Windows-11-style **Toggle Switches** replacing checkboxes everywhere.
+  - Simpler, more intuitive **Create Sync Job** wizard with visual mode cards, embedded **inline Folder Explorer / Quick-Picker** (drives, user folders, recent NAS paths + optional OS dialog), automatic target-marker setup with plain-language explanation, and collapsible Advanced options.
+- **Notifications & Update Checker:**
+  - **GitHub Update Checker** against `TomateMozzarella/Synvero` releases with in-app notification & changelog link.
+  - Multi-provider notifications: **Windows Toasts**, **ntfy**, **Gotify**, **Webhooks** (Discord/Slack/Home Assistant/Custom), and **Email (SMTP)** (passwords stored securely in OS Credential Manager, never in `config.toml`).
+  - Granular notification triggers (errors, target offline/reconnected, conflicts, deletion guard, completed syncs, updates).
+- **Live Sync, Reliability & Everyday Tools:**
+  - **Live Sync Progress & Cancel:** Progress bar, active file, throughput (MB/s), ETA, and graceful cancel button.
+  - **Single-Instance Lock:** Re-launching `synvero.exe` focuses the running tray instance instead of opening a second window.
+  - **In-App Version Browser:** Browse `.synvero-versions/` and restore any archived file with one click.
+  - **Selective Export & Import:** Export/import all settings + jobs, jobs only, or settings only with preview.
+  - **Explorer Shortcuts, Activity Filtering & First-Run Onboarding.**
+- **Upgraded Windows NSIS Setup Installer:**
+  - Custom Synvero installer branding (icon, header, sidebar).
+  - Automatically stops a running `synvero.exe` (including in System Tray) before upgrade/uninstall.
+  - Preserves user data on upgrades and lets the user choose whether to keep or delete app data on uninstall.
 
 ## v0.6.0 — Smart Rename/Move Detection & Native Windows Hardware Events
 - **Rename & Move Detection:** Detect renamed/moved files and large directories via File-ID/size/mtime/hash heuristics so targets rename in place instead of delete + re-copy.
