@@ -325,6 +325,13 @@ impl Endpoint for LocalEndpoint {
                     source,
                 })?;
 
+                // Stamp archive mtime to now so retention age (`max_age_days`) measures
+                // time since archiving rather than the original file's historical mtime
+                // (Windows `fs::copy` preserves source mtime).
+                if let Ok(archived_file) = fs::OpenOptions::new().write(true).open(&archived_path) {
+                    let _ = archived_file.set_modified(SystemTime::now());
+                }
+
                 prune_versions(&version_dir, stem, ext, *max_versions, *max_age_days);
                 Ok(())
             }
