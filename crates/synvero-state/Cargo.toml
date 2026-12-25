@@ -18,6 +18,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
 winreg = "0.52"
 
 [dev-dependencies]

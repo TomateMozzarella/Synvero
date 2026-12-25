@@ -1,0 +1,40 @@
+interface ToggleProps {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label?: string;
+  description?: string;
+  disabled?: boolean;
+}
+
+export function Toggle({ checked, onChange, label, description, disabled }: ToggleProps) {
+  return (
+    <div className="flex items-center justify-between gap-4">
+      {(label || description) && (
+        <div className="min-w-0">
+          {label && <div className="text-sm font-medium leading-snug">{label}</div>}
+          {description && (
+            <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{description}</div>
+          )}
+        </div>
+      )}
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        disabled={disabled}
+        onClick={() => onChange(!checked)}
+        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 disabled:cursor-not-allowed disabled:opacity-40 ${
+          checked
+            ? "border-sky-500 bg-sky-500"
+            : "border-slate-300 bg-slate-200 dark:border-slate-700 dark:bg-slate-800"
+        }`}
+      >
+        <span
+          className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
+            checked ? "translate-x-5.5" : "translate-x-1"
+          }`}
+        />
+      </button>
+    </div>
+  );
+}

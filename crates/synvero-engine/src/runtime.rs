@@ -13,7 +13,7 @@ use synvero_core::{
 use synvero_storage::{Endpoint, LocalEndpoint};
 
 use crate::executor::EngineError;
-use crate::notify_ntfy::send_ntfy_async;
+use crate::notifications::{dispatch_notification, NotificationEventKind};
 use crate::service::SynveroService;
 
 const RECONNECT_BACKOFF_SECS: [u32; 4] = [5, 15, 30, 60];
@@ -251,11 +251,11 @@ fn run_job_loop(
                 if reconnect_attempt == 0 {
                     tracing::warn!(job_id = %job.id, job = %job.name, %reason, "Target unavailable, entering automatic reconnect loop");
                     if let Ok(prefs) = service.get_preferences() {
-                        send_ntfy_async(
-                            &prefs.ntfy,
+                        dispatch_notification(
+                            &prefs,
+                            NotificationEventKind::TargetOffline,
                             &format!("Synvero: {} waiting for target", job.name),
                             &format!("Target unavailable. Retrying automatically in {delay_secs}s."),
-                            true,
                         );
                     }
                 }
@@ -279,6 +279,17 @@ fn run_job_loop(
                 last_fs_change = None;
                 last_periodic_run = Instant::now();
 
+                if was_offline {
+                    if let Ok(prefs) = service.get_preferences() {
+                        dispatch_notification(
+                            &prefs,
+                            NotificationEventKind::TargetReconnected,
+                            &format!("Synvero: {} target reconnected", job.name),
+                            "Target is back online. Starting catch-up synchronization.",
+                        );
+                    }
+                }
+
                 update_phase(&states, &job.id, RuntimeJobPhase::Syncing);
                 match service.execute_job(&job.id, false) {
                     Ok(res) => {
@@ -292,15 +303,16 @@ fn run_job_loop(
                         );
                         if let Ok(prefs) = service.get_preferences() {
                             if res.run.error_count > 0 {
-                                send_ntfy_async(
-                                    &prefs.ntfy,
+                                dispatch_notification(
+                                    &prefs,
+                                    NotificationEventKind::Error,
                                     &format!("Synvero: {} partial failure", job.name),
                                     &format!("{} file(s) failed during sync.", res.run.error_count),
-                                    true,
                                 );
                             } else if res.run.files_copied + res.run.files_updated + res.run.files_deleted > 0 {
-                                send_ntfy_async(
-                                    &prefs.ntfy,
+                                dispatch_notification(
+                                    &prefs,
+                                    NotificationEventKind::SyncCompleted,
                                     &format!("Synvero: {} synced", job.name),
                                     &format!(
                                         "+{} copied, {} updated, {} deleted",
@@ -308,7 +320,6 @@ fn run_job_loop(
                                         res.run.files_updated,
                                         res.run.files_deleted
                                     ),
-                                    false,
                                 );
                             }
                         }
@@ -332,12 +343,16 @@ fn run_job_loop(
                     }
                     Err(err) => {
                         tracing::error!(job_id = %job.id, error = %err, "Background sync failed");
+                        let ev = match &err {
+                            EngineError::BlockedBySafety(_) => NotificationEventKind::SafetyBlocked,
+                            _ => NotificationEventKind::Error,
+                        };
                         if let Ok(prefs) = service.get_preferences() {
-                            send_ntfy_async(
-                                &prefs.ntfy,
+                            dispatch_notification(
+                                &prefs,
+                                ev,
                                 &format!("Synvero: {} error", job.name),
                                 &err.to_string(),
-                                true,
                             );
                         }
                         update_phase(

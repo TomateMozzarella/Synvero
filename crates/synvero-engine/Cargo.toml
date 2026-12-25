@@ -6,7 +6,11 @@ license.workspace = true
 
 [dependencies]
 chrono.workspace = true
+directories.workspace = true
+lettre.workspace = true
 notify.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 synvero-core.workspace = true
 synvero-state.workspace = true
 synvero-storage.workspace = true
@@ -15,6 +19,7 @@ toml.workspace = true
 tracing.workspace = true
 ureq.workspace = true
 uuid.workspace = true
+walkdir.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

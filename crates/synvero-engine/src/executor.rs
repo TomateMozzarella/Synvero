@@ -1,13 +1,14 @@
 use std::collections::VecDeque;
 use std::io::ErrorKind;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use synvero_core::{
     build_plan, ActionKind, BaselineEntry, CompareMethod, ConflictKind, ConflictRecord,
     DeletionPolicy, ExecutionResult, FilterError, JobConfig, PathFilter, PlanItem, ProbeStatus,
-    RunErrorItem, RunRecord, RunStatus, SafetyCheck, SyncPlan, TransferConfig,
+    RunErrorItem, RunRecord, RunStatus, SafetyCheck, SyncPlan, SyncProgressEvent, TransferConfig,
 };
 use synvero_state::{ConfigError, DbError, PathsError, StateDb};
 use synvero_storage::{Endpoint, StorageError};
@@ -15,6 +16,8 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::throttle::{BandwidthLimiter, ThrottledReader};
+
+pub type ProgressCallback = Arc<dyn Fn(SyncProgressEvent) + Send + Sync>;
 
 #[derive(Debug, Error)]
 pub enum EngineError {
@@ -108,7 +111,28 @@ pub fn execute_with_endpoints(
     db: &StateDb,
     allow_guarded_deletions: bool,
 ) -> Result<ExecutionResult, EngineError> {
+    execute_with_endpoints_progress(
+        job,
+        source_ep,
+        target_ep,
+        db,
+        allow_guarded_deletions,
+        None,
+        None,
+    )
+}
+
+pub fn execute_with_endpoints_progress(
+    job: &JobConfig,
+    source_ep: &dyn Endpoint,
+    target_ep: &dyn Endpoint,
+    db: &StateDb,
+    allow_guarded_deletions: bool,
+    cancel_flag: Option<Arc<AtomicBool>>,
+    on_progress: Option<ProgressCallback>,
+) -> Result<ExecutionResult, EngineError> {
     let started_at_ms = Utc::now().timestamp_millis();
+    let started_instant = Instant::now();
     let run_id = Uuid::new_v4().to_string();
 
     let plan = match plan_with_endpoints(job, source_ep, target_ep, db) {
@@ -156,6 +180,21 @@ pub fn execute_with_endpoints(
         return Err(EngineError::BlockedBySafety(plan.safety));
     }
 
+    let total_files = plan.items.len() as u32;
+    let total_bytes = plan.summary.bytes_to_transfer;
+    if let Some(cb) = &on_progress {
+        cb(SyncProgressEvent {
+            job_id: job.id.clone(),
+            current_file: None,
+            completed_files: 0,
+            total_files,
+            bytes_transferred: 0,
+            total_bytes,
+            bytes_per_sec: 0,
+            eta_secs: None,
+        });
+    }
+
     let limiter = job
         .transfer
         .bandwidth_limit_kbps
@@ -164,13 +203,23 @@ pub fn execute_with_endpoints(
 
     let queue = Mutex::new(VecDeque::from_iter(plan.items.iter()));
     let counters = Mutex::new(ExecutionCounters::default());
+    let completed_counter = std::sync::atomic::AtomicU32::new(0);
 
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
             let queue_ref = &queue;
             let counters_ref = &counters;
+            let completed_ref = &completed_counter;
             let limiter_clone = limiter.clone();
+            let cancel_clone = cancel_flag.clone();
+            let progress_clone = on_progress.clone();
             scope.spawn(move || loop {
+                if cancel_clone
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
+                {
+                    break;
+                }
                 let item = {
                     let mut q = queue_ref.lock().unwrap();
                     q.pop_front()
@@ -187,12 +236,39 @@ pub fn execute_with_endpoints(
                     limiter_clone.as_ref(),
                     counters_ref,
                 );
+                let done = completed_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Some(cb) = &progress_clone {
+                    let bytes_done = counters_ref.lock().unwrap().bytes_transferred;
+                    let elapsed = started_instant.elapsed().as_secs_f64().max(0.05);
+                    let bps = (bytes_done as f64 / elapsed) as u64;
+                    let eta_secs = if bps > 0 && total_bytes > bytes_done {
+                        Some(((total_bytes - bytes_done) / bps) as u32)
+                    } else {
+                        None
+                    };
+                    cb(SyncProgressEvent {
+                        job_id: job.id.clone(),
+                        current_file: Some(item.relative_path.clone()),
+                        completed_files: done,
+                        total_files,
+                        bytes_transferred: bytes_done,
+                        total_bytes,
+                        bytes_per_sec: bps,
+                        eta_secs,
+                    });
+                }
             });
         }
     });
 
+    let was_cancelled = cancel_flag
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed));
+
     let finished = counters.into_inner().unwrap();
-    let status = if finished.errors.is_empty() {
+    let status = if was_cancelled {
+        RunStatus::PartialFailure
+    } else if finished.errors.is_empty() {
         RunStatus::Succeeded
     } else {
         RunStatus::PartialFailure
@@ -211,7 +287,9 @@ pub fn execute_with_endpoints(
         files_deleted: finished.files_deleted,
         bytes_transferred: finished.bytes_transferred,
         error_count: finished.errors.len() as u32,
-        message: if finished.errors.is_empty() {
+        message: if was_cancelled {
+            Some("Cancelled by user".to_string())
+        } else if finished.errors.is_empty() {
             None
         } else {
             Some(format!(

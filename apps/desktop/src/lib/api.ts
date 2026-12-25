@@ -1,16 +1,23 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
   AppInfo,
   AppPreferences,
+  ArchivedVersionEntry,
+  ConfigExportScope,
   ConflictRecord,
   ConflictResolution,
   DiagnosticsSummary,
+  DirectoryEntry,
   ExecutionResult,
   JobConfig,
   JobOverview,
+  QuickFolderEntry,
   RunRecord,
   SyncPlan,
+  SyncProgressEvent,
+  UpdateCheckResult,
 } from "./ipc.generated";
 
 export const api = {
@@ -18,6 +25,10 @@ export const api = {
   getPreferences: () => invoke<AppPreferences>("get_preferences"),
   updatePreferences: (prefs: AppPreferences) =>
     invoke<AppPreferences>("update_preferences", { prefs }),
+  setNotificationSecret: (key: string, value: string) =>
+    invoke<void>("set_notification_secret", { key, value }),
+  testNotificationProvider: (provider: string) =>
+    invoke<void>("test_notification_provider", { provider }),
   listJobOverviews: () => invoke<JobOverview[]>("list_job_overviews"),
   upsertJob: (job: JobConfig) => invoke<JobConfig>("upsert_job", { job }),
   deleteJob: (jobId: string) => invoke<void>("delete_job", { jobId }),
@@ -29,16 +40,34 @@ export const api = {
   previewJob: (jobId: string) => invoke<SyncPlan>("preview_job", { jobId }),
   executeJob: (jobId: string, allowGuardedDeletions: boolean) =>
     invoke<ExecutionResult>("execute_job", { jobId, allowGuardedDeletions }),
+  cancelJob: (jobId: string) => invoke<boolean>("cancel_job", { jobId }),
   listRuns: (jobId?: string | null, limit = 50) =>
     invoke<RunRecord[]>("list_runs", { jobId: jobId ?? null, limit }),
-  exportConfigToml: () => invoke<string>("export_config_toml"),
-  importConfigToml: (rawToml: string) =>
-    invoke<number>("import_config_toml", { rawToml }),
+  exportConfigToml: (scope: ConfigExportScope = "all") =>
+    invoke<string>("export_config_toml", { scope }),
+  importConfigToml: (rawToml: string, scope: ConfigExportScope = "all") =>
+    invoke<number>("import_config_toml", { rawToml, scope }),
   getRuntimePaused: () => invoke<boolean>("get_runtime_paused"),
   setRuntimePaused: (paused: boolean) =>
     invoke<boolean>("set_runtime_paused", { paused }),
   getDiagnostics: () => invoke<DiagnosticsSummary>("get_diagnostics"),
-  testNtfy: () => invoke<void>("test_ntfy"),
+  checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
+  getQuickFolders: () => invoke<QuickFolderEntry[]>("get_quick_folders"),
+  listSubdirectories: (path: string) =>
+    invoke<DirectoryEntry[]>("list_subdirectories", { path }),
+  listArchivedVersions: (jobId: string) =>
+    invoke<ArchivedVersionEntry[]>("list_archived_versions", { jobId }),
+  restoreArchivedVersion: (
+    jobId: string,
+    archivedRelativePath: string,
+    originalRelativePath: string
+  ) =>
+    invoke<void>("restore_archived_version", {
+      jobId,
+      archivedRelativePath,
+      originalRelativePath,
+    }),
+  openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
   listConflicts: (jobId?: string | null) =>
     invoke<ConflictRecord[]>("list_conflicts", { jobId: jobId ?? null }),
   resolveConflict: (conflictId: string, resolution: ConflictResolution) =>
@@ -47,6 +76,8 @@ export const api = {
     const selected = await open({ directory: true, multiple: false });
     return typeof selected === "string" ? selected : null;
   },
+  onSyncProgress: (cb: (event: SyncProgressEvent) => void): Promise<UnlistenFn> =>
+    listen<SyncProgressEvent>("synvero://sync-progress", (e) => cb(e.payload)),
 };
 
 export function formatBytes(bytes: number): string {
@@ -55,4 +86,12 @@ export function formatBytes(bytes: number): string {
   const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const value = bytes / Math.pow(1024, idx);
   return `${value >= 10 || idx === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[idx]}`;
+}
+
+export function formatEta(secs: number | null): string {
+  if (secs === null || secs <= 0) return "";
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  return `${mins}m ${rem}s`;
 }

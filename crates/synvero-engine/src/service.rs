@@ -6,7 +6,7 @@ use synvero_state::{collect_diagnostics, AppPaths, ConfigStore, StateDb};
 use synvero_storage::{Endpoint, LocalEndpoint, TargetMarker};
 use uuid::Uuid;
 
-use crate::executor::{execute_with_endpoints, plan_with_endpoints, EngineError};
+use crate::executor::{plan_with_endpoints, EngineError};
 
 pub struct SynveroService {
     paths: AppPaths,
@@ -53,14 +53,19 @@ impl SynveroService {
     }
 
     pub fn get_preferences(&self) -> Result<AppPreferences, EngineError> {
-        Ok(self.config_store.load()?.preferences)
+        let mut prefs = self.config_store.load()?.preferences;
+        prefs.gotify.token_configured =
+            synvero_state::get_secret(crate::notifications::SECRET_GOTIFY_TOKEN).is_some();
+        prefs.email.password_configured =
+            synvero_state::get_secret(crate::notifications::SECRET_SMTP_PASSWORD).is_some();
+        Ok(prefs)
     }
 
     pub fn update_preferences(&self, prefs: AppPreferences) -> Result<AppPreferences, EngineError> {
         let mut cfg = self.config_store.load()?;
-        cfg.preferences = prefs.clone();
+        cfg.preferences = prefs;
         self.config_store.save(&cfg)?;
-        Ok(prefs)
+        self.get_preferences()
     }
 
     pub fn list_job_overviews(&self) -> Result<Vec<JobOverview>, EngineError> {
@@ -333,16 +338,73 @@ impl SynveroService {
         job_id: &str,
         allow_guarded_deletions: bool,
     ) -> Result<ExecutionResult, EngineError> {
+        self.execute_job_with_progress(job_id, allow_guarded_deletions, None, None)
+    }
+
+    pub fn execute_job_with_progress(
+        &self,
+        job_id: &str,
+        allow_guarded_deletions: bool,
+        cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        on_progress: Option<crate::executor::ProgressCallback>,
+    ) -> Result<ExecutionResult, EngineError> {
         let job = self.find_job(job_id)?;
         let source_ep = LocalEndpoint::new(&job.source.path);
         let target_ep = LocalEndpoint::new(&job.target.path);
-        execute_with_endpoints(
+        crate::executor::execute_with_endpoints_progress(
             &job,
             &source_ep,
             &target_ep,
             &self.db,
             allow_guarded_deletions,
+            cancel_flag,
+            on_progress,
         )
+    }
+
+    pub fn get_quick_folders(&self) -> Result<Vec<synvero_core::QuickFolderEntry>, EngineError> {
+        let cfg = self.config_store.load()?;
+        let mut recent = Vec::new();
+        for job in &cfg.jobs {
+            recent.push(job.source.path.clone());
+            recent.push(job.target.path.clone());
+        }
+        Ok(crate::browser::get_quick_folders(&recent))
+    }
+
+    pub fn list_archived_versions(
+        &self,
+        job_id: &str,
+    ) -> Result<Vec<synvero_core::ArchivedVersionEntry>, EngineError> {
+        let job = self.find_job(job_id)?;
+        let folder = match &job.deletion_policy {
+            synvero_core::DeletionPolicy::Versioning { folder_name, .. } => folder_name.as_str(),
+            _ => synvero_core::DEFAULT_VERSIONS_DIR,
+        };
+        Ok(crate::browser::list_archived_versions(&job.target.path, folder))
+    }
+
+    pub fn restore_archived_version(
+        &self,
+        job_id: &str,
+        archived_relative_path: &str,
+        original_relative_path: &str,
+    ) -> Result<(), EngineError> {
+        let job = self.find_job(job_id)?;
+        let folder = match &job.deletion_policy {
+            synvero_core::DeletionPolicy::Versioning { folder_name, .. } => folder_name.as_str(),
+            _ => synvero_core::DEFAULT_VERSIONS_DIR,
+        };
+        crate::browser::restore_archived_version(
+            &job.target.path,
+            folder,
+            archived_relative_path,
+            original_relative_path,
+        )
+        .map_err(|msg| EngineError::EndpointUnavailable {
+            side: "target",
+            reason: msg,
+        })
     }
 
     pub fn list_runs(&self, job_id: Option<&str>, limit: usize) -> Result<Vec<RunRecord>, EngineError> {
@@ -350,16 +412,52 @@ impl SynveroService {
     }
 
     pub fn export_config_toml(&self) -> Result<String, EngineError> {
-        let cfg = self.config_store.load()?;
+        self.export_config_scoped(synvero_core::ConfigExportScope::All)
+    }
+
+    pub fn export_config_scoped(
+        &self,
+        scope: synvero_core::ConfigExportScope,
+    ) -> Result<String, EngineError> {
+        let mut cfg = self.config_store.load()?;
+        match scope {
+            synvero_core::ConfigExportScope::All => {}
+            synvero_core::ConfigExportScope::JobsOnly => {
+                cfg.preferences = AppPreferences::default();
+            }
+            synvero_core::ConfigExportScope::PreferencesOnly => {
+                cfg.jobs.clear();
+            }
+        }
         Ok(toml::to_string_pretty(&cfg).map_err(synvero_state::ConfigError::Serialize)?)
     }
 
     pub fn import_config_toml(&self, raw_toml: &str) -> Result<usize, EngineError> {
+        self.import_config_scoped(raw_toml, synvero_core::ConfigExportScope::All)
+    }
+
+    pub fn import_config_scoped(
+        &self,
+        raw_toml: &str,
+        scope: synvero_core::ConfigExportScope,
+    ) -> Result<usize, EngineError> {
         let parsed: synvero_state::AppConfig =
             toml::from_str(raw_toml).map_err(synvero_state::ConfigError::Parse)?;
         parsed.validate()?;
-        let count = parsed.jobs.len();
-        self.config_store.save(&parsed)?;
+        let mut current = self.config_store.load()?;
+        match scope {
+            synvero_core::ConfigExportScope::All => {
+                current = parsed;
+            }
+            synvero_core::ConfigExportScope::JobsOnly => {
+                current.jobs = parsed.jobs;
+            }
+            synvero_core::ConfigExportScope::PreferencesOnly => {
+                current.preferences = parsed.preferences;
+            }
+        }
+        let count = current.jobs.len();
+        self.config_store.save(&current)?;
         Ok(count)
     }
 

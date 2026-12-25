@@ -1,21 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
-  Bell,
-  Download,
+  ExternalLink,
   Eye,
-  FileWarning,
-  FolderSync,
+  FolderOpen,
+  History,
   LayoutDashboard,
   Pause,
   Pencil,
   Play,
   Plus,
   RefreshCw,
+  Search,
   Settings,
+  Square,
   Trash2,
-  Upload,
 } from "lucide-react";
 import type {
   AppInfo,
@@ -30,20 +30,38 @@ import type {
   RunRecord,
   RuntimeJobPhase,
   SyncPlan,
+  SyncProgressEvent,
+  UpdateCheckResult,
 } from "./lib/ipc.generated";
-import { api, formatBytes } from "./lib/api";
+import { api, formatBytes, formatEta } from "./lib/api";
 import { getTranslations } from "./i18n/translations";
 import { JobWizardModal } from "./components/JobWizardModal";
 import { PreviewDrawer } from "./components/PreviewDrawer";
+import { SettingsView } from "./components/SettingsView";
+import { VersionsModal } from "./components/VersionsModal";
+import { OnboardingModal } from "./components/OnboardingModal";
 
 type NavTab = "overview" | "conflicts" | "activity" | "settings";
+type ActivityFilter = "all" | "succeeded" | "issues";
 
 const DEFAULT_PREFS: AppPreferences = {
   language: "en",
   theme: "system",
+  onboarding_completed: true,
+  check_updates_on_startup: true,
   start_on_boot: false,
   start_minimized_to_tray: false,
   close_to_tray: true,
+  desktop_toasts: true,
+  notification_events: {
+    on_error: true,
+    on_target_offline: true,
+    on_target_reconnected: true,
+    on_conflict: true,
+    on_safety_blocked: true,
+    on_sync_completed: false,
+    on_update_available: true,
+  },
   ntfy: {
     enabled: false,
     server_url: "https://ntfy.sh",
@@ -51,18 +69,43 @@ const DEFAULT_PREFS: AppPreferences = {
     notify_on_error: true,
     notify_on_success: false,
   },
+  gotify: {
+    enabled: false,
+    server_url: "",
+    priority: 5,
+    token_configured: false,
+  },
+  webhook: {
+    enabled: false,
+    url: "",
+    format: "generic_json",
+  },
+  email: {
+    enabled: false,
+    smtp_host: "",
+    smtp_port: 587,
+    username: "",
+    from_address: "",
+    to_address: "",
+    use_starttls: true,
+    password_configured: false,
+  },
 };
 
 export default function App() {
   const [tab, setTab] = useState<NavTab>("overview");
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [prefs, setPrefs] = useState<AppPreferences>(DEFAULT_PREFS);
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [overviews, setOverviews] = useState<JobOverview[]>([]);
   const [conflicts, setConflicts] = useState<ConflictRecord[]>([]);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [runtimePaused, setRuntimePaused] = useState(false);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsSummary | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerInfo, setBannerInfo] = useState<string | null>(null);
@@ -73,8 +116,12 @@ export default function App() {
   const [activePreview, setActivePreview] = useState<{ job: JobConfig; plan: SyncPlan } | null>(
     null
   );
+  const [versionsJob, setVersionsJob] = useState<{ id: string; name: string } | null>(null);
   const [executingJobId, setExecutingJobId] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [liveProgress, setLiveProgress] = useState<Record<string, SyncProgressEvent>>({});
+
+  const [activitySearch, setActivitySearch] = useState("");
+  const [activityFilter, setActivityFilter] = useState<ActivityFilter>("all");
 
   const t = getTranslations(prefs.language);
 
@@ -100,13 +147,14 @@ export default function App() {
         api.getAppInfo(),
         api.getPreferences(),
         api.listJobOverviews(),
-        api.listRuns(null, 50),
+        api.listRuns(null, 80),
         api.getRuntimePaused(),
         api.getDiagnostics(),
         api.listConflicts(null),
       ]);
       setAppInfo(info);
       setPrefs(loadedPrefs);
+      setPrefsLoaded(true);
       setOverviews(jobs);
       setRuns(history);
       setRuntimePaused(paused);
@@ -119,24 +167,42 @@ export default function App() {
     }
   }, []);
 
-  const handleResolveConflict = async (conflictId: string, resolution: ConflictResolution) => {
-    setResolvingId(conflictId);
-    setBannerError(null);
+  const handleCheckUpdate = useCallback(async () => {
+    setCheckingUpdate(true);
     try {
-      await api.resolveConflict(conflictId, resolution);
-      await reloadAll();
-    } catch (err) {
-      setBannerError(String(err));
+      const res = await api.checkForUpdates();
+      setUpdateInfo(res);
+    } catch {
+      // Non-fatal if offline
     } finally {
-      setResolvingId(null);
+      setCheckingUpdate(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     void reloadAll();
   }, [reloadAll]);
 
-  // Periodically refresh live runtime states (Watching / WaitingForTarget / Syncing) while on Overview.
+  useEffect(() => {
+    if (prefsLoaded && prefs.check_updates_on_startup) {
+      void handleCheckUpdate();
+    }
+  }, [prefsLoaded, prefs.check_updates_on_startup, handleCheckUpdate]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    void api
+      .onSyncProgress((evt) => {
+        setLiveProgress((prev) => ({ ...prev, [evt.job_id]: evt }));
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
   useEffect(() => {
     if (tab !== "overview") return;
     const timer = window.setInterval(async () => {
@@ -154,7 +220,8 @@ export default function App() {
   const handleUpdatePrefs = async (next: AppPreferences) => {
     setPrefs(next);
     try {
-      await api.updatePreferences(next);
+      const saved = await api.updatePreferences(next);
+      setPrefs(saved);
     } catch (err) {
       setBannerError(String(err));
     }
@@ -198,6 +265,11 @@ export default function App() {
       setBannerError(String(err));
     } finally {
       setExecutingJobId(null);
+      setLiveProgress((prev) => {
+        const copy = { ...prev };
+        delete copy[job.id];
+        return copy;
+      });
     }
   };
 
@@ -211,50 +283,28 @@ export default function App() {
     }
   };
 
-  const handleExportConfig = async () => {
+  const handleResolveConflict = async (conflictId: string, resolution: ConflictResolution) => {
+    setResolvingId(conflictId);
     setBannerError(null);
-    setBannerInfo(null);
     try {
-      const toml = await api.exportConfigToml();
-      const blob = new Blob([toml], { type: "text/plain;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "synvero-config.toml";
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      setBannerError(String(err));
-    }
-  };
-
-  const handleImportFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    setBannerError(null);
-    setBannerInfo(null);
-    try {
-      const raw = await file.text();
-      await api.importConfigToml(raw);
+      await api.resolveConflict(conflictId, resolution);
       await reloadAll();
-      setBannerInfo(t.importSuccess);
     } catch (err) {
       setBannerError(String(err));
+    } finally {
+      setResolvingId(null);
     }
   };
 
-  const handleTestNtfy = async () => {
-    setBannerError(null);
-    setBannerInfo(null);
-    try {
-      await api.updatePreferences(prefs);
-      await api.testNtfy();
-      setBannerInfo(t.ntfyTestSent);
-    } catch (err) {
-      setBannerError(String(err));
-    }
-  };
+  const filteredRuns = useMemo(() => {
+    const q = activitySearch.trim().toLowerCase();
+    return runs.filter((r) => {
+      if (activityFilter === "succeeded" && r.status !== "succeeded") return false;
+      if (activityFilter === "issues" && r.status === "succeeded") return false;
+      if (q && !r.job_name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [runs, activitySearch, activityFilter]);
 
   const readyCount = overviews.filter(
     (o) => o.source_probe.status === "ready" && o.target_probe.status === "ready"
@@ -263,7 +313,7 @@ export default function App() {
   const renderProbeBadge = (probe: ProbeStatus) => {
     if (probe.status === "ready") {
       return (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+        <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
           {t.statusReady}
         </span>
@@ -271,14 +321,14 @@ export default function App() {
     }
     if (probe.status === "target_identity_mismatch") {
       return (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+        <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
           <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
           {t.statusMismatch}
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+      <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
         <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
         {t.statusOffline}
       </span>
@@ -289,49 +339,53 @@ export default function App() {
     if (phase.phase === "manual_only") return null;
     if (phase.phase === "watching") {
       return (
-        <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+        <span className="shrink-0 whitespace-nowrap rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-medium text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
           {t.runtimeWatching}
         </span>
       );
     }
     if (phase.phase === "syncing") {
       return (
-        <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+        <span className="shrink-0 whitespace-nowrap rounded-full bg-sky-600 px-2.5 py-0.5 text-xs font-medium text-white">
           {t.runtimeSyncing}
         </span>
       );
     }
     if (phase.phase === "paused") {
       return (
-        <span className="rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+        <span className="shrink-0 whitespace-nowrap rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
           {t.runtimePaused}
         </span>
       );
     }
     if (phase.phase === "waiting_for_target") {
       return (
-        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+        <span className="shrink-0 whitespace-nowrap rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
           {t.runtimeWaiting} ({phase.retry_in_secs}s · #{phase.attempt})
         </span>
       );
     }
     return (
-      <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+      <span className="max-w-52 truncate rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
         {phase.message}
       </span>
     );
   };
 
   return (
-    <div className="flex h-full bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <aside className="flex w-60 flex-col border-r border-slate-200 bg-white px-4 py-5 dark:border-slate-800 dark:bg-slate-900">
-        <div className="mb-6 flex items-center gap-2.5 px-2">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-sm">
-            <FolderSync className="h-5 w-5" />
-          </div>
-          <div>
-            <div className="text-sm font-bold tracking-tight">Synvero</div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">{t.appTagline}</div>
+    <div className="flex h-full overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#0d1117] dark:text-slate-100">
+      <aside className="flex w-60 shrink-0 flex-col border-r border-slate-200/90 bg-white px-4 py-5 dark:border-slate-800 dark:bg-[#161b22]">
+        <div className="mb-6 flex items-center gap-3 px-1.5">
+          <img
+            src="/synvero-logo.png"
+            alt="Synvero"
+            className="h-9 w-9 shrink-0 object-contain"
+          />
+          <div className="min-w-0">
+            <div className="truncate text-sm font-bold tracking-tight">Synvero</div>
+            <div className="truncate whitespace-nowrap text-[11px] text-slate-500 dark:text-slate-400">
+              {t.appTagline}
+            </div>
           </div>
         </div>
 
@@ -348,15 +402,15 @@ export default function App() {
               key={key}
               type="button"
               onClick={() => setTab(key)}
-              className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-sm font-medium transition ${
+              className={`flex w-full items-center justify-between whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium transition ${
                 tab === key
-                  ? "bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300"
-                  : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                  ? "bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
+                  : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70"
               }`}
             >
               <span className="flex items-center gap-2.5">
-                <Icon className="h-4 w-4" />
-                {label}
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{label}</span>
               </span>
               {key === "conflicts" && conflicts.length > 0 && (
                 <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white">
@@ -368,21 +422,38 @@ export default function App() {
         </nav>
 
         {appInfo && (
-          <div className="rounded-xl bg-slate-100/80 px-3 py-2 text-[11px] text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
+          <div className="truncate whitespace-nowrap rounded-xl bg-slate-100/80 px-3 py-2 text-[11px] text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
             v{appInfo.version} · {appInfo.portable_mode ? "Portable" : "Installed"}
           </div>
         )}
       </aside>
 
-      <main className="flex-1 overflow-y-auto px-8 py-6">
+      <main className="no-scrollbar flex-1 overflow-y-auto px-8 py-6">
+        {updateInfo?.update_available && (
+          <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-200">
+            <span>
+              <strong>{t.updateAvailable}:</strong> Synvero v{updateInfo.latest_version}
+            </span>
+            <a
+              href={updateInfo.release_url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex shrink-0 items-center gap-1 font-semibold text-sky-700 hover:underline dark:text-sky-300"
+            >
+              {t.downloadUpdate}
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          </div>
+        )}
+
         {bannerError && (
-          <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
+          <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
             {bannerError}
           </div>
         )}
 
         {bannerInfo && (
-          <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+          <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
             {bannerInfo}
           </div>
         )}
@@ -392,7 +463,7 @@ export default function App() {
             <div className="font-semibold">
               {t.partialErrorsTitle} ({lastTransferErrors.length})
             </div>
-            <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto font-mono">
+            <ul className="thin-scroll mt-2 max-h-32 space-y-1 overflow-y-auto font-mono">
               {lastTransferErrors.slice(0, 20).map((e) => (
                 <li key={e.relative_path}>
                   {e.relative_path}: {e.message}
@@ -403,28 +474,28 @@ export default function App() {
         )}
 
         {tab === "overview" && (
-          <div className="space-y-6">
+          <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h1 className="text-2xl font-semibold tracking-tight">{t.navOverview}</h1>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => void handleToggleRuntimePause()}
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-medium ${
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-medium transition ${
                     runtimePaused
                       ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
-                      : "border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800"
+                      : "border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-[#161b22] dark:hover:bg-slate-800"
                   }`}
                 >
-                  {runtimePaused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+                  {runtimePaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
                   {runtimePaused ? t.resumeBackground : t.pauseBackground}
                 </button>
                 <button
                   type="button"
                   onClick={() => void reloadAll()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium hover:bg-slate-50 dark:border-slate-800 dark:bg-[#161b22] dark:hover:bg-slate-800"
                 >
-                  <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+                  <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
                   {t.refresh}
                 </button>
                 <button
@@ -433,7 +504,7 @@ export default function App() {
                     setEditingJob(null);
                     setWizardOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-xs hover:bg-blue-700"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-sky-500"
                 >
                   <Plus className="h-4 w-4" />
                   {t.newJob}
@@ -442,25 +513,29 @@ export default function App() {
             </div>
 
             <div className="grid grid-cols-3 gap-4">
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <div className="rounded-2xl border border-slate-200/90 bg-white p-4 dark:border-slate-800 dark:bg-[#161b22]">
                 <div className="text-xs text-slate-500">{t.totalJobs}</div>
                 <div className="mt-1 text-2xl font-semibold">{overviews.length}</div>
               </div>
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <div className="rounded-2xl border border-slate-200/90 bg-white p-4 dark:border-slate-800 dark:bg-[#161b22]">
                 <div className="text-xs text-slate-500">{t.readyTargets}</div>
                 <div className="mt-1 text-2xl font-semibold">
                   {readyCount} / {overviews.length}
                 </div>
               </div>
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <div className="rounded-2xl border border-slate-200/90 bg-white p-4 dark:border-slate-800 dark:bg-[#161b22]">
                 <div className="text-xs text-slate-500">{t.lastRuns}</div>
                 <div className="mt-1 text-2xl font-semibold">{runs.length}</div>
               </div>
             </div>
 
             {overviews.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/70 px-6 py-16 text-center dark:border-slate-800 dark:bg-slate-900/50">
-                <FolderSync className="mb-3 h-10 w-10 text-blue-500" />
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/70 px-6 py-16 text-center dark:border-slate-800 dark:bg-[#161b22]/50">
+                <img
+                  src="/synvero-logo.png"
+                  alt="Synvero"
+                  className="mb-3 h-14 w-14 object-contain opacity-90"
+                />
                 <h2 className="text-base font-semibold">{t.emptyTitle}</h2>
                 <p className="mt-1 max-w-md text-sm text-slate-500 dark:text-slate-400">
                   {t.emptySubtitle}
@@ -471,7 +546,7 @@ export default function App() {
                     setEditingJob(null);
                     setWizardOpen(true);
                   }}
-                  className="mt-5 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+                  className="mt-5 inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500"
                 >
                   <Plus className="h-4 w-4" />
                   {t.createFirstJob}
@@ -479,73 +554,129 @@ export default function App() {
               </div>
             ) : (
               <div className="space-y-3">
-                {overviews.map(({ job, target_probe, last_run, runtime }) => (
-                  <div
-                    key={job.id}
-                    className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs transition hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-4">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-base font-semibold">{job.name}</h3>
-                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                            {job.mode}
-                          </span>
-                          {renderProbeBadge(target_probe)}
-                          {renderRuntimeBadge(runtime.phase)}
+                {overviews.map(({ job, target_probe, last_run, runtime }) => {
+                  const prog = liveProgress[job.id];
+                  const isRunning = executingJobId === job.id;
+                  const pct =
+                    prog && prog.total_files > 0
+                      ? Math.min(100, Math.round((prog.completed_files / prog.total_files) * 100))
+                      : 0;
+                  return (
+                    <div
+                      key={job.id}
+                      className="rounded-2xl border border-slate-200/90 bg-white p-5 transition hover:border-slate-300 dark:border-slate-800 dark:bg-[#161b22] dark:hover:border-slate-700"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-4">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-base font-semibold">{job.name}</h3>
+                            <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                              {job.mode}
+                            </span>
+                            {renderProbeBadge(target_probe)}
+                            {renderRuntimeBadge(runtime.phase)}
+                          </div>
+                          <div className="mt-1.5 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+                            {job.source.path} → {job.target.path}
+                          </div>
+                          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                            {t.lastSync}:{" "}
+                            {last_run
+                              ? `${new Date(last_run.finished_at_ms).toLocaleString()} (${last_run.status})`
+                              : t.neverSynced}
+                          </div>
                         </div>
-                        <div className="mt-1.5 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
-                          {job.source.path} → {job.target.path}
-                        </div>
-                        <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                          {t.lastSync}:{" "}
-                          {last_run
-                            ? `${new Date(last_run.finished_at_ms).toLocaleString()} (${last_run.status})`
-                            : t.neverSynced}
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handlePreview(job)}
+                            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            {t.preview}
+                          </button>
+                          {isRunning ? (
+                            <button
+                              type="button"
+                              onClick={() => void api.cancelJob(job.id)}
+                              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
+                            >
+                              <Square className="h-3 w-3 fill-current" />
+                              {t.cancelSync}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={target_probe.status !== "ready"}
+                              onClick={() => void handleExecute(job, false)}
+                              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+                            >
+                              <Play className="h-3.5 w-3.5" />
+                              {t.syncNow}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setVersionsJob({ id: job.id, name: job.name })}
+                            title={t.versions}
+                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            <History className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void api.openInExplorer(job.target.path)}
+                            title={t.openFolder}
+                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            <FolderOpen className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingJob(job);
+                              setWizardOpen(true);
+                            }}
+                            title={t.edit}
+                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteJob(job.id)}
+                            title={t.delete}
+                            className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void handlePreview(job)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                          {t.preview}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={executingJobId === job.id || target_probe.status !== "ready"}
-                          onClick={() => void handleExecute(job, false)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
-                        >
-                          <Play className="h-3.5 w-3.5" />
-                          {executingJobId === job.id ? t.executing : t.syncNow}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingJob(job);
-                            setWizardOpen(true);
-                          }}
-                          title={t.edit}
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteJob(job.id)}
-                          title={t.delete}
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
+                      {isRunning && prog && (
+                        <div className="mt-4 space-y-1.5 rounded-xl bg-slate-50 p-3 dark:bg-slate-950/60">
+                          <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                            <span className="truncate font-mono">
+                              {prog.current_file ?? t.executing}
+                            </span>
+                            <span className="shrink-0 whitespace-nowrap font-medium">
+                              {prog.completed_files}/{prog.total_files} ·{" "}
+                              {formatBytes(prog.bytes_per_sec)}/s
+                              {prog.eta_secs ? ` · ETA ${formatEta(prog.eta_secs)}` : ""}
+                            </span>
+                          </div>
+                          <div className="h-2 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                            <div
+                              className="h-full rounded-full bg-sky-500 transition-all duration-200"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -555,7 +686,7 @@ export default function App() {
           <div className="space-y-4">
             <h1 className="text-2xl font-semibold tracking-tight">{t.conflictsTitle}</h1>
             {conflicts.length === 0 ? (
-              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
+              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-[#161b22]">
                 {t.conflictsEmpty}
               </div>
             ) : (
@@ -563,12 +694,12 @@ export default function App() {
                 {conflicts.map((c) => (
                   <div
                     key={c.id}
-                    className="rounded-2xl border border-amber-200 bg-white p-5 dark:border-amber-900/50 dark:bg-slate-900"
+                    className="rounded-2xl border border-amber-200 bg-white p-5 dark:border-amber-900/50 dark:bg-[#161b22]"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-4">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
+                          <span className="text-xs font-semibold text-sky-600 dark:text-sky-400">
                             {c.job_name}
                           </span>
                           <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
@@ -623,7 +754,7 @@ export default function App() {
                           type="button"
                           disabled={resolvingId === c.id}
                           onClick={() => void handleResolveConflict(c.id, "keep_both")}
-                          className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+                          className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
                         >
                           {t.keepBothBtn}
                         </button>
@@ -638,13 +769,49 @@ export default function App() {
 
         {tab === "activity" && (
           <div className="space-y-4">
-            <h1 className="text-2xl font-semibold tracking-tight">{t.activityTitle}</h1>
-            {runs.length === 0 ? (
-              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h1 className="text-2xl font-semibold tracking-tight">{t.activityTitle}</h1>
+              <div className="flex items-center gap-2">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    value={activitySearch}
+                    onChange={(e) => setActivitySearch(e.target.value)}
+                    placeholder={t.searchActivity}
+                    className="w-48 rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-[#161b22]"
+                  />
+                </div>
+                <div className="flex gap-1">
+                  {(
+                    [
+                      ["all", t.filterAll],
+                      ["succeeded", t.filterSucceeded],
+                      ["issues", t.filterIssues],
+                    ] as [ActivityFilter, string][]
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setActivityFilter(key)}
+                      className={`rounded-lg px-2.5 py-1.5 text-xs font-medium ${
+                        activityFilter === key
+                          ? "bg-sky-600 text-white"
+                          : "bg-white text-slate-600 dark:bg-[#161b22] dark:text-slate-300"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {filteredRuns.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-[#161b22]">
                 {t.activityEmpty}
               </div>
             ) : (
-              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#161b22]">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/50">
                     <tr>
@@ -656,7 +823,7 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {runs.map((run) => (
+                    {filteredRuns.map((run) => (
                       <tr key={run.id}>
                         <td className="px-4 py-3 font-medium">{run.job_name}</td>
                         <td className="px-4 py-3">{run.status}</td>
@@ -677,261 +844,30 @@ export default function App() {
         )}
 
         {tab === "settings" && (
-          <div className="max-w-3xl space-y-6">
-            <h1 className="text-2xl font-semibold tracking-tight">{t.settingsTitle}</h1>
-
-            <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-medium">{t.language}</span>
-                <div className="flex gap-2">
-                  {(["en", "de"] as const).map((lang) => (
-                    <button
-                      key={lang}
-                      type="button"
-                      onClick={() => void handleUpdatePrefs({ ...prefs, language: lang })}
-                      className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
-                        prefs.language === lang
-                          ? "bg-blue-600 text-white"
-                          : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                      }`}
-                    >
-                      {lang === "en" ? "English" : "Deutsch"}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-medium">{t.theme}</span>
-                <div className="flex gap-2">
-                  {(
-                    [
-                      ["system", t.themeSystem],
-                      ["light", t.themeLight],
-                      ["dark", t.themeDark],
-                    ] as const
-                  ).map(([value, label]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      onClick={() => void handleUpdatePrefs({ ...prefs, theme: value })}
-                      className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
-                        prefs.theme === value
-                          ? "bg-blue-600 text-white"
-                          : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-              <div className="text-sm font-semibold">{t.autostartTitle}</div>
-              <label className="flex items-center gap-2.5 text-sm">
-                <input
-                  type="checkbox"
-                  checked={prefs.start_on_boot}
-                  onChange={(e) =>
-                    void handleUpdatePrefs({ ...prefs, start_on_boot: e.target.checked })
-                  }
-                />
-                {t.startOnBoot}
-              </label>
-              <label className="flex items-center gap-2.5 text-sm">
-                <input
-                  type="checkbox"
-                  checked={prefs.start_minimized_to_tray}
-                  onChange={(e) =>
-                    void handleUpdatePrefs({ ...prefs, start_minimized_to_tray: e.target.checked })
-                  }
-                />
-                {t.startMinimized}
-              </label>
-              <label className="flex items-center gap-2.5 text-sm">
-                <input
-                  type="checkbox"
-                  checked={prefs.close_to_tray}
-                  onChange={(e) =>
-                    void handleUpdatePrefs({ ...prefs, close_to_tray: e.target.checked })
-                  }
-                />
-                {t.closeToTray}
-              </label>
-            </div>
-
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-sm font-semibold">
-                  <Bell className="h-4 w-4 text-blue-500" />
-                  {t.ntfyTitle}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleTestNtfy()}
-                  className="rounded-lg border border-slate-200 px-3 py-1 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
-                >
-                  {t.ntfyTest}
-                </button>
-              </div>
-
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={prefs.ntfy.enabled}
-                  onChange={(e) =>
-                    void handleUpdatePrefs({
-                      ...prefs,
-                      ntfy: { ...prefs.ntfy, enabled: e.target.checked },
-                    })
-                  }
-                />
-                {t.ntfyEnable}
-              </label>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-xs text-slate-500">{t.ntfyServer}</label>
-                  <input
-                    value={prefs.ntfy.server_url}
-                    onChange={(e) =>
-                      setPrefs({ ...prefs, ntfy: { ...prefs.ntfy, server_url: e.target.value } })
-                    }
-                    onBlur={() => void handleUpdatePrefs(prefs)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs text-slate-500">{t.ntfyTopic}</label>
-                  <input
-                    value={prefs.ntfy.topic}
-                    onChange={(e) =>
-                      setPrefs({ ...prefs, ntfy: { ...prefs.ntfy, topic: e.target.value } })
-                    }
-                    onBlur={() => void handleUpdatePrefs(prefs)}
-                    placeholder="synvero-homelab"
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-4 pt-1 text-xs">
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={prefs.ntfy.notify_on_error}
-                    onChange={(e) =>
-                      void handleUpdatePrefs({
-                        ...prefs,
-                        ntfy: { ...prefs.ntfy, notify_on_error: e.target.checked },
-                      })
-                    }
-                  />
-                  {t.ntfyOnError}
-                </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={prefs.ntfy.notify_on_success}
-                    onChange={(e) =>
-                      void handleUpdatePrefs({
-                        ...prefs,
-                        ntfy: { ...prefs.ntfy, notify_on_success: e.target.checked },
-                      })
-                    }
-                  />
-                  {t.ntfyOnSuccess}
-                </label>
-              </div>
-            </div>
-
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-              <div className="text-sm font-semibold">{t.configBackupTitle}</div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleExportConfig()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  {t.exportConfig}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  {t.importConfig}
-                </button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".toml,text/plain"
-                  className="hidden"
-                  onChange={(e) => void handleImportFileChange(e)}
-                />
-              </div>
-            </div>
-
-            {diagnostics && (
-              <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 text-xs dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-sm font-semibold">
-                    <FileWarning className="h-4 w-4 text-slate-500" />
-                    {t.diagnosticsTitle}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void reloadAll()}
-                    className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
-                  >
-                    {t.refresh}
-                  </button>
-                </div>
-                <div>
-                  <span className="text-slate-500">{t.crashReports}: </span>
-                  <span className="font-mono">
-                    {diagnostics.crash_reports.length > 0
-                      ? diagnostics.crash_reports.join(", ")
-                      : t.noCrashReports}
-                  </span>
-                </div>
-                <div>
-                  <div className="mb-1 text-slate-500">{t.recentLogs}</div>
-                  <pre className="max-h-44 overflow-auto rounded-lg bg-slate-950 p-3 font-mono text-[11px] text-slate-200">
-                    {diagnostics.recent_log_lines.length > 0
-                      ? diagnostics.recent_log_lines.join("\n")
-                      : "(no log lines yet)"}
-                  </pre>
-                </div>
-              </div>
-            )}
-
-            {appInfo && (
-              <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-5 text-xs dark:border-slate-800 dark:bg-slate-900">
-                <div className="text-sm font-semibold">{t.storageInfo}</div>
-                <div>
-                  <span className="text-slate-500">{t.modeLabel}: </span>
-                  <span className="font-medium">
-                    {appInfo.portable_mode ? t.modePortable : t.modeInstalled}
-                  </span>
-                </div>
-                <div className="break-all">
-                  <span className="text-slate-500">{t.configPath}: </span>
-                  <span className="font-mono">{appInfo.config_path}</span>
-                </div>
-                <div className="break-all">
-                  <span className="text-slate-500">{t.dataDir}: </span>
-                  <span className="font-mono">{appInfo.data_dir}</span>
-                </div>
-              </div>
-            )}
-          </div>
+          <SettingsView
+            prefs={prefs}
+            appInfo={appInfo}
+            diagnostics={diagnostics}
+            updateInfo={updateInfo}
+            checkingUpdate={checkingUpdate}
+            onUpdatePrefs={handleUpdatePrefs}
+            onCheckUpdate={handleCheckUpdate}
+            onReloadAll={reloadAll}
+            onBanner={(info, err) => {
+              setBannerInfo(info);
+              setBannerError(err);
+            }}
+          />
         )}
       </main>
+
+      {prefsLoaded && !prefs.onboarding_completed && (
+        <OnboardingModal
+          prefs={prefs}
+          onChange={handleUpdatePrefs}
+          onComplete={() => handleUpdatePrefs({ ...prefs, onboarding_completed: true })}
+        />
+      )}
 
       {wizardOpen && (
         <JobWizardModal
@@ -950,6 +886,15 @@ export default function App() {
           executing={executingJobId === activePreview.job.id}
           onClose={() => setActivePreview(null)}
           onExecute={(allowGuarded) => handleExecute(activePreview.job, allowGuarded)}
+        />
+      )}
+
+      {versionsJob && (
+        <VersionsModal
+          language={prefs.language}
+          jobId={versionsJob.id}
+          jobName={versionsJob.name}
+          onClose={() => setVersionsJob(null)}
         />
       )}
     </div>

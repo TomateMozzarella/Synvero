@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, Play, Search, X } from "lucide-react";
 import type { ActionKind, LanguagePreference, SyncPlan } from "../lib/ipc.generated";
 import { formatBytes } from "../lib/api";
 import { getTranslations } from "../i18n/translations";
+import { Toggle } from "./Toggle";
 
 interface Props {
   language: LanguagePreference;
@@ -86,8 +87,8 @@ export function PreviewDrawer({
             <div className="text-xs text-emerald-700 dark:text-emerald-300">{t.copyCount}</div>
             <div className="text-xl font-semibold">{plan.summary.files_to_copy}</div>
           </div>
-          <div className="rounded-xl bg-blue-50 p-3 dark:bg-blue-950/40">
-            <div className="text-xs text-blue-700 dark:text-blue-300">{t.updateCount}</div>
+          <div className="rounded-xl bg-sky-50 p-3 dark:bg-sky-950/40">
+            <div className="text-xs text-sky-700 dark:text-sky-300">{t.updateCount}</div>
             <div className="text-xl font-semibold">{plan.summary.files_to_update}</div>
           </div>
           <div className="rounded-xl bg-rose-50 p-3 dark:bg-rose-950/40">
@@ -101,30 +102,27 @@ export function PreviewDrawer({
         </div>
 
         {plan.safety.blocked && (
-          <div className="mx-6 mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <div className="mx-6 mt-4 space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
             <div className="flex items-center gap-2 font-semibold">
               <AlertTriangle className="h-4 w-4" />
               {t.safetyBlockedTitle}
             </div>
-            <ul className="mt-1.5 list-disc pl-5 text-xs">
+            <ul className="list-disc pl-5 text-xs">
               {plan.safety.reasons.map((r) => (
                 <li key={r}>{r}</li>
               ))}
             </ul>
-            <label className="mt-3 flex items-center gap-2 text-xs font-medium">
-              <input
-                type="checkbox"
-                checked={confirmSafety}
-                onChange={(e) => setConfirmSafety(e.target.checked)}
-              />
-              {t.safetyConfirmLabel}
-            </label>
+            <Toggle
+              checked={confirmSafety}
+              onChange={setConfirmSafety}
+              label={t.safetyConfirmLabel}
+            />
           </div>
         )}
 
         {plan.items.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 px-6 pt-4">
-            <div className="relative flex-1 min-w-44">
+            <div className="relative min-w-44 flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
               <input
                 value={searchQuery}
@@ -133,7 +131,7 @@ export function PreviewDrawer({
                   setScrollTop(0);
                 }}
                 placeholder={t.searchFiles}
-                className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-950"
+                className="w-full rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950"
               />
             </div>
             <div className="flex gap-1">
@@ -154,7 +152,7 @@ export function PreviewDrawer({
                   }}
                   className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
                     actionFilter === key
-                      ? "bg-blue-600 text-white"
+                      ? "bg-sky-600 text-white"
                       : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
                   }`}
                 >
@@ -178,7 +176,7 @@ export function PreviewDrawer({
           ) : (
             <div
               onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-              className="h-full overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800"
+              className="thin-scroll h-full overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800"
             >
               <div style={{ height: totalHeight, position: "relative" }}>
                 {visibleSlice.map((item, offset) => {
@@ -209,7 +207,7 @@ export function PreviewDrawer({
                               ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
                               : item.action === "copy_to_target" || item.action === "copy_to_source"
                                 ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                                : "bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                                : "bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300"
                         }`}
                       >
                         {item.action}
@@ -226,7 +224,7 @@ export function PreviewDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            className="rounded-xl px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
           >
             {t.close}
           </button>
@@ -234,7 +232,7 @@ export function PreviewDrawer({
             type="button"
             disabled={!canRun}
             onClick={() => onExecute(confirmSafety)}
-            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+            className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-40"
           >
             <Play className="h-4 w-4" />
             {executing ? t.executing : t.executePlan}

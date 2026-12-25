@@ -1,9 +1,15 @@
+pub mod browser;
 pub mod executor;
+pub mod notifications;
 pub mod notify_ntfy;
 pub mod runtime;
 pub mod service;
 pub mod throttle;
+pub mod updater;
 
-pub use executor::{execute_with_endpoints, plan_with_endpoints, EngineError};
+pub use executor::{
+    execute_with_endpoints, execute_with_endpoints_progress, plan_with_endpoints, EngineError,
+    ProgressCallback,
+};
 pub use runtime::{backoff_for_attempt, RuntimeManager};
 pub use service::SynveroService;

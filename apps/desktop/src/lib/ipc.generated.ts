@@ -83,11 +83,41 @@ export type ThemePreference = "system" | "light" | "dark";
 
 export type LanguagePreference = "en" | "de";
 
+export type NotificationEventsConfig = { on_error: boolean, on_target_offline: boolean, on_target_reconnected: boolean, on_conflict: boolean, on_safety_blocked: boolean, on_sync_completed: boolean, on_update_available: boolean, };
+
 export type NtfyConfig = { enabled: boolean, server_url: string, topic: string, notify_on_error: boolean, notify_on_success: boolean, };
 
-export type AppPreferences = { language: LanguagePreference, theme: ThemePreference, start_on_boot: boolean, start_minimized_to_tray: boolean, close_to_tray: boolean, ntfy: NtfyConfig, };
+export type GotifyConfig = { enabled: boolean, server_url: string, priority: number, 
+/**
+ * Indicates whether the app token is stored securely in OS Credential Manager.
+ */
+token_configured: boolean, };
+
+export type WebhookFormat = "generic_json" | "discord" | "slack";
+
+export type WebhookConfig = { enabled: boolean, url: string, format: WebhookFormat, };
+
+export type EmailConfig = { enabled: boolean, smtp_host: string, smtp_port: number, username: string, from_address: string, to_address: string, use_starttls: boolean, 
+/**
+ * Indicates whether the SMTP password is stored securely in OS Credential Manager.
+ */
+password_configured: boolean, };
+
+export type AppPreferences = { language: LanguagePreference, theme: ThemePreference, onboarding_completed: boolean, check_updates_on_startup: boolean, start_on_boot: boolean, start_minimized_to_tray: boolean, close_to_tray: boolean, desktop_toasts: boolean, notification_events: NotificationEventsConfig, ntfy: NtfyConfig, gotify: GotifyConfig, webhook: WebhookConfig, email: EmailConfig, };
 
 export type AppInfo = { version: string, portable_mode: boolean, config_path: string, data_dir: string, logs_dir: string, };
+
+export type UpdateCheckResult = { current_version: string, latest_version: string, update_available: boolean, release_url: string, release_notes: string, };
+
+export type SyncProgressEvent = { job_id: string, current_file: string | null, completed_files: number, total_files: number, bytes_transferred: number, total_bytes: number, bytes_per_sec: number, eta_secs: number | null, };
+
+export type QuickFolderEntry = { label: string, path: string, kind: string, };
+
+export type DirectoryEntry = { name: string, path: string, };
+
+export type ArchivedVersionEntry = { relative_path: string, archived_relative_path: string, size: number, archived_at_ms: number, };
+
+export type ConfigExportScope = "all" | "jobs_only" | "preferences_only";
 
 export type RuntimeJobPhase = { "phase": "manual_only" } | { "phase": "watching" } | { "phase": "waiting_for_target", retry_in_secs: number, attempt: number, reason: string, } | { "phase": "syncing" } | { "phase": "paused" } | { "phase": "error", message: string, };
 

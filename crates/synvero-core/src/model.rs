@@ -415,19 +415,152 @@ impl Default for NtfyConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct NotificationEventsConfig {
+    #[serde(default = "default_true")]
+    pub on_error: bool,
+    #[serde(default = "default_true")]
+    pub on_target_offline: bool,
+    #[serde(default = "default_true")]
+    pub on_target_reconnected: bool,
+    #[serde(default = "default_true")]
+    pub on_conflict: bool,
+    #[serde(default = "default_true")]
+    pub on_safety_blocked: bool,
+    #[serde(default)]
+    pub on_sync_completed: bool,
+    #[serde(default = "default_true")]
+    pub on_update_available: bool,
+}
+
+impl Default for NotificationEventsConfig {
+    fn default() -> Self {
+        Self {
+            on_error: true,
+            on_target_offline: true,
+            on_target_reconnected: true,
+            on_conflict: true,
+            on_safety_blocked: true,
+            on_sync_completed: false,
+            on_update_available: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GotifyConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub server_url: String,
+    #[serde(default = "default_gotify_priority")]
+    pub priority: u32,
+    /// Indicates whether the app token is stored securely in OS Credential Manager.
+    #[serde(default)]
+    pub token_configured: bool,
+}
+
+fn default_gotify_priority() -> u32 {
+    5
+}
+
+impl Default for GotifyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server_url: String::new(),
+            priority: default_gotify_priority(),
+            token_configured: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookFormat {
+    #[default]
+    GenericJson,
+    Discord,
+    Slack,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct WebhookConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub format: WebhookFormat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EmailConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub smtp_host: String,
+    #[serde(default = "default_smtp_port")]
+    pub smtp_port: u16,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub from_address: String,
+    #[serde(default)]
+    pub to_address: String,
+    #[serde(default = "default_true")]
+    pub use_starttls: bool,
+    /// Indicates whether the SMTP password is stored securely in OS Credential Manager.
+    #[serde(default)]
+    pub password_configured: bool,
+}
+
+fn default_smtp_port() -> u16 {
+    587
+}
+
+impl Default for EmailConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            smtp_host: String::new(),
+            smtp_port: default_smtp_port(),
+            username: String::new(),
+            from_address: String::new(),
+            to_address: String::new(),
+            use_starttls: true,
+            password_configured: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct AppPreferences {
     #[serde(default)]
     pub language: LanguagePreference,
     #[serde(default)]
     pub theme: ThemePreference,
     #[serde(default)]
+    pub onboarding_completed: bool,
+    #[serde(default = "default_true")]
+    pub check_updates_on_startup: bool,
+    #[serde(default)]
     pub start_on_boot: bool,
     #[serde(default)]
     pub start_minimized_to_tray: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub desktop_toasts: bool,
+    #[serde(default)]
+    pub notification_events: NotificationEventsConfig,
     #[serde(default)]
     pub ntfy: NtfyConfig,
+    #[serde(default)]
+    pub gotify: GotifyConfig,
+    #[serde(default)]
+    pub webhook: WebhookConfig,
+    #[serde(default)]
+    pub email: EmailConfig,
 }
 
 impl Default for AppPreferences {
@@ -435,10 +568,17 @@ impl Default for AppPreferences {
         Self {
             language: LanguagePreference::En,
             theme: ThemePreference::System,
+            onboarding_completed: false,
+            check_updates_on_startup: true,
             start_on_boot: false,
             start_minimized_to_tray: false,
             close_to_tray: true,
+            desktop_toasts: true,
+            notification_events: NotificationEventsConfig::default(),
             ntfy: NtfyConfig::default(),
+            gotify: GotifyConfig::default(),
+            webhook: WebhookConfig::default(),
+            email: EmailConfig::default(),
         }
     }
 }
@@ -450,6 +590,61 @@ pub struct AppInfo {
     pub config_path: String,
     pub data_dir: String,
     pub logs_dir: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_url: String,
+    pub release_notes: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SyncProgressEvent {
+    pub job_id: String,
+    pub current_file: Option<String>,
+    pub completed_files: u32,
+    pub total_files: u32,
+    #[ts(type = "number")]
+    pub bytes_transferred: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    #[ts(type = "number")]
+    pub bytes_per_sec: u64,
+    pub eta_secs: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct QuickFolderEntry {
+    pub label: String,
+    pub path: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DirectoryEntry {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ArchivedVersionEntry {
+    pub relative_path: String,
+    pub archived_relative_path: String,
+    #[ts(type = "number")]
+    pub size: u64,
+    #[ts(type = "number")]
+    pub archived_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigExportScope {
+    All,
+    JobsOnly,
+    PreferencesOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]

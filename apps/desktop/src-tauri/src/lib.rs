@@ -1,6 +1,7 @@
 mod commands;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use commands::AppState;
 use synvero_engine::{RuntimeManager, SynveroService};
@@ -10,9 +11,12 @@ use tauri::{Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let service = Arc::new(SynveroService::open_default().expect("failed to initialize SynveroService"));
-    let _log_guard =
-        synvero_state::init_logging_and_crash_hook(&service.paths().logs_dir, env!("CARGO_PKG_VERSION"));
+    let service =
+        Arc::new(SynveroService::open_default().expect("failed to initialize SynveroService"));
+    let _log_guard = synvero_state::init_logging_and_crash_hook(
+        &service.paths().logs_dir,
+        env!("CARGO_PKG_VERSION"),
+    );
 
     let runtime = Arc::new(RuntimeManager::new(Arc::clone(&service)));
     runtime.reload_jobs();
@@ -22,10 +26,19 @@ pub fn run() {
     let app_state = AppState {
         service: Arc::clone(&service),
         runtime: Arc::clone(&runtime),
+        cancel_flags: Arc::new(Mutex::new(HashMap::new())),
     };
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(app_state)
         .setup(move |app| {
             let show_item = MenuItem::with_id(app, "show", "Open Synvero", true, None::<&str>)?;
@@ -111,19 +124,27 @@ pub fn run() {
             commands::get_app_info,
             commands::get_preferences,
             commands::update_preferences,
+            commands::set_notification_secret,
+            commands::test_notification_provider,
             commands::list_job_overviews,
             commands::upsert_job,
             commands::delete_job,
             commands::init_target_marker,
             commands::preview_job,
             commands::execute_job,
+            commands::cancel_job,
             commands::list_runs,
             commands::export_config_toml,
             commands::import_config_toml,
             commands::get_runtime_paused,
             commands::set_runtime_paused,
             commands::get_diagnostics,
-            commands::test_ntfy,
+            commands::check_for_updates,
+            commands::get_quick_folders,
+            commands::list_subdirectories,
+            commands::list_archived_versions,
+            commands::restore_archived_version,
+            commands::open_in_explorer,
             commands::list_conflicts,
             commands::resolve_conflict,
         ])

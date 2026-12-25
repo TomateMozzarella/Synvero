@@ -2,6 +2,22 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.5.0] - 2026-12-25
+
+### Added
+- **New Synvero Brand & Razor-Sharp Windows Icons:** Redesigned frosted sky-blue & matte charcoal sync-arrows logo packaged as a full 10-size Windows `.ico` (`16, 20, 24, 32, 40, 48, 64, 96, 128, 256 px`), high-DPI PNGs, and branded NSIS installer artwork.
+- **Live Sync Progress & Cancel:** Real-time progress bar, current file path, throughput (`MB/s`), estimated time remaining (`ETA`), and graceful cancellation during sync execution.
+- **GitHub Update Checker:** Automatic (configurable) and manual check against GitHub Releases with an in-app update banner and direct download link.
+- **Multi-Provider Notifications:** Added **Windows Desktop Toasts**, **Gotify**, **Webhooks** (Generic JSON, Discord, Slack), and **Email (SMTP)** alongside `ntfy`, with granular per-event toggles and OS Credential Manager storage for tokens/passwords.
+- **Embedded Inline Folder Explorer:** Browse drives, user folders, recent NAS paths, and subfolders directly inside the Create Sync Job wizard without opening a modal dialog first (OS dialog remains available).
+- **In-App Version Browser:** Inspect archived `.synvero-versions/` files per job and restore any previous version with one click.
+- **Selective Config Backup & Import:** Export or import everything (settings + jobs), jobs only, or settings only.
+- **Single-Instance Lock & First-Run Onboarding:** Re-launching Synvero brings the running tray window to front; new installations greet users with a concise language/theme/autostart setup modal.
+- **Upgraded Windows NSIS Installer:** Automatically closes any running Synvero instance (including System Tray) before upgrades/uninstalls, preserves data on updates, and prompts whether to keep or remove application data on uninstall.
+
+### Changed
+- **UI Redesign:** Harmonized Sky-Blue + Slate-Charcoal color palette matching the new logo, Windows-11-style Toggle Switches replacing checkboxes, 4-tab Settings layout (`General`, `Notifications`, `Backup & Import`, `Diagnostics`), cleaner scrollbar handling, Explorer shortcut buttons, Activity search/filters, and layout-stable German/English labels without line-wrap shifts.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added

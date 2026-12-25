@@ -3,12 +3,14 @@ use std::fs;
 use std::path::PathBuf;
 
 use synvero_core::{
-    ActionKind, AppInfo, AppPreferences, BaselineEntry, CompareMethod, ConflictKind,
-    ConflictPolicy, ConflictRecord, ConflictResolution, DeletionGuardConfig, DeletionPolicy,
-    DiagnosticsSummary, EndpointConfig, ExecutionResult, FileEntry, FilterConfig, JobConfig,
-    JobOverview, LanguagePreference, NtfyConfig, PlanItem, PlanSummary, ProbeStatus, RunErrorItem,
-    RunRecord, RunStatus, RuntimeJobPhase, RuntimeJobSnapshot, SafetyCheck, SyncMode, SyncPlan,
-    ThemePreference, TransferConfig, TriggerConfig,
+    ActionKind, AppInfo, AppPreferences, ArchivedVersionEntry, BaselineEntry, CompareMethod,
+    ConfigExportScope, ConflictKind, ConflictPolicy, ConflictRecord, ConflictResolution,
+    DeletionGuardConfig, DeletionPolicy, DiagnosticsSummary, DirectoryEntry, EmailConfig,
+    EndpointConfig, ExecutionResult, FileEntry, FilterConfig, GotifyConfig, JobConfig, JobOverview,
+    LanguagePreference, NotificationEventsConfig, NtfyConfig, PlanItem, PlanSummary, ProbeStatus,
+    QuickFolderEntry, RunErrorItem, RunRecord, RunStatus, RuntimeJobPhase, RuntimeJobSnapshot,
+    SafetyCheck, SyncMode, SyncPlan, SyncProgressEvent, ThemePreference, TransferConfig,
+    TriggerConfig, UpdateCheckResult, WebhookConfig, WebhookFormat,
 };
 use ts_rs::TS;
 
@@ -41,9 +43,20 @@ fn render_ts() -> String {
         ExecutionResult::decl(),
         ThemePreference::decl(),
         LanguagePreference::decl(),
+        NotificationEventsConfig::decl(),
         NtfyConfig::decl(),
+        GotifyConfig::decl(),
+        WebhookFormat::decl(),
+        WebhookConfig::decl(),
+        EmailConfig::decl(),
         AppPreferences::decl(),
         AppInfo::decl(),
+        UpdateCheckResult::decl(),
+        SyncProgressEvent::decl(),
+        QuickFolderEntry::decl(),
+        DirectoryEntry::decl(),
+        ArchivedVersionEntry::decl(),
+        ConfigExportScope::decl(),
         RuntimeJobPhase::decl(),
         RuntimeJobSnapshot::decl(),
         DiagnosticsSummary::decl(),
