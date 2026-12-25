@@ -1,0 +1,462 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use synvero_core::{
+    is_internal_artifact, JobConfig, RuntimeJobPhase, RuntimeJobSnapshot, TriggerConfig,
+};
+use synvero_storage::{Endpoint, LocalEndpoint};
+
+use crate::executor::EngineError;
+use crate::notify_ntfy::send_ntfy_async;
+use crate::service::SynveroService;
+
+const RECONNECT_BACKOFF_SECS: [u32; 4] = [5, 15, 30, 60];
+
+/// Returns the stepped reconnect delay in seconds: `5 → 15 → 30 → 60 → 60...`.
+pub fn backoff_for_attempt(attempt: u32) -> u32 {
+    let idx = (attempt as usize).min(RECONNECT_BACKOFF_SECS.len() - 1);
+    RECONNECT_BACKOFF_SECS[idx]
+}
+
+struct WorkerHandle {
+    stop: Arc<AtomicBool>,
+    join: JoinHandle<()>,
+}
+
+/// Manages background real-time watchers, interval schedules, and automatic NAS/USB
+/// reconnect state machines without ever silently disabling a job.
+pub struct RuntimeManager {
+    service: Arc<SynveroService>,
+    states: Arc<Mutex<HashMap<String, RuntimeJobSnapshot>>>,
+    workers: Mutex<Vec<WorkerHandle>>,
+    global_paused: Arc<AtomicBool>,
+}
+
+impl RuntimeManager {
+    pub fn new(service: Arc<SynveroService>) -> Self {
+        Self {
+            service,
+            states: Arc::new(Mutex::new(HashMap::new())),
+            workers: Mutex::new(Vec::new()),
+            global_paused: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.global_paused.load(Ordering::Relaxed)
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.global_paused.store(paused, Ordering::Relaxed);
+        let mut states = self.states.lock().unwrap();
+        for snap in states.values_mut() {
+            if paused && !matches!(snap.phase, RuntimeJobPhase::ManualOnly) {
+                snap.phase = RuntimeJobPhase::Paused;
+            }
+        }
+        tracing::info!(paused, "Background sync runtime pause state changed");
+    }
+
+    pub fn snapshot_for(&self, job_id: &str, trigger: &TriggerConfig) -> RuntimeJobSnapshot {
+        if let Some(existing) = self.states.lock().unwrap().get(job_id) {
+            return existing.clone();
+        }
+        let phase = match trigger {
+            TriggerConfig::Manual => RuntimeJobPhase::ManualOnly,
+            _ if self.is_paused() => RuntimeJobPhase::Paused,
+            _ => RuntimeJobPhase::Watching,
+        };
+        RuntimeJobSnapshot {
+            job_id: job_id.to_string(),
+            phase,
+            last_event_ms: None,
+        }
+    }
+
+    pub fn all_snapshots(&self) -> Vec<RuntimeJobSnapshot> {
+        self.states.lock().unwrap().values().cloned().collect()
+    }
+
+    /// Stops existing background job workers and respawns them from current config.
+    pub fn reload_jobs(&self) {
+        self.stop_all();
+
+        let jobs = match self.service.list_jobs() {
+            Ok(j) => j,
+            Err(err) => {
+                tracing::error!(error = %err, "Failed to load jobs for RuntimeManager");
+                return;
+            }
+        };
+
+        let mut states = self.states.lock().unwrap();
+        states.clear();
+        for job in &jobs {
+            let phase = if !job.enabled || matches!(job.trigger, TriggerConfig::Manual) {
+                RuntimeJobPhase::ManualOnly
+            } else if self.is_paused() {
+                RuntimeJobPhase::Paused
+            } else {
+                RuntimeJobPhase::Watching
+            };
+            states.insert(
+                job.id.clone(),
+                RuntimeJobSnapshot {
+                    job_id: job.id.clone(),
+                    phase,
+                    last_event_ms: None,
+                },
+            );
+        }
+        drop(states);
+
+        let mut handles = self.workers.lock().unwrap();
+        for job in jobs {
+            if !job.enabled || matches!(job.trigger, TriggerConfig::Manual) {
+                continue;
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_clone = Arc::clone(&stop);
+            let service = Arc::clone(&self.service);
+            let states_ref = Arc::clone(&self.states);
+            let paused_ref = Arc::clone(&self.global_paused);
+
+            let join = thread::spawn(move || {
+                run_job_loop(job, service, states_ref, paused_ref, stop_clone);
+            });
+            handles.push(WorkerHandle { stop, join });
+        }
+    }
+
+    pub fn stop_all(&self) {
+        let mut handles = self.workers.lock().unwrap();
+        for h in handles.iter() {
+            h.stop.store(true, Ordering::Relaxed);
+        }
+        for h in handles.drain(..) {
+            let _ = h.join.join();
+        }
+    }
+}
+
+impl Drop for RuntimeManager {
+    fn drop(&mut self) {
+        self.stop_all();
+    }
+}
+
+fn update_phase(
+    states: &Arc<Mutex<HashMap<String, RuntimeJobSnapshot>>>,
+    job_id: &str,
+    phase: RuntimeJobPhase,
+) {
+    let mut map = states.lock().unwrap();
+    map.insert(
+        job_id.to_string(),
+        RuntimeJobSnapshot {
+            job_id: job_id.to_string(),
+            phase,
+            last_event_ms: Some(Utc::now().timestamp_millis()),
+        },
+    );
+}
+
+fn run_job_loop(
+    job: JobConfig,
+    service: Arc<SynveroService>,
+    states: Arc<Mutex<HashMap<String, RuntimeJobSnapshot>>>,
+    global_paused: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+) {
+    let (tx, rx) = mpsc::channel::<()>();
+    let _watcher = if matches!(job.trigger, TriggerConfig::Realtime { .. }) {
+        start_local_watcher(&job.source.path, tx)
+    } else {
+        None
+    };
+
+    let debounce = match job.trigger {
+        TriggerConfig::Realtime { debounce_secs, .. } => {
+            Duration::from_secs(u64::from(debounce_secs.max(1)))
+        }
+        _ => Duration::from_secs(1),
+    };
+
+    let periodic_interval = match job.trigger {
+        TriggerConfig::Realtime {
+            fallback_scan_minutes,
+            ..
+        } if fallback_scan_minutes > 0 => Some(Duration::from_secs(u64::from(fallback_scan_minutes) * 60)),
+        TriggerConfig::Interval { every_minutes } => {
+            Some(Duration::from_secs(u64::from(every_minutes.max(1)) * 60))
+        }
+        _ => None,
+    };
+
+    // Perform an initial catch-up check shortly after startup.
+    let mut pending_sync = true;
+    let mut last_fs_change: Option<Instant> = None;
+    let mut last_periodic_run = Instant::now();
+    let mut reconnect_attempt: u32 = 0;
+    let mut next_retry_at: Option<Instant> = None;
+
+    while !stop.load(Ordering::Relaxed) {
+        // Drain any file watcher events.
+        while rx.try_recv().is_ok() {
+            pending_sync = true;
+            last_fs_change = Some(Instant::now());
+        }
+
+        if global_paused.load(Ordering::Relaxed) {
+            update_phase(&states, &job.id, RuntimeJobPhase::Paused);
+            thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+
+        if let Some(interval) = periodic_interval {
+            if last_periodic_run.elapsed() >= interval {
+                pending_sync = true;
+                last_periodic_run = Instant::now();
+            }
+        }
+
+        let retry_due = next_retry_at.is_some_and(|t| Instant::now() >= t);
+        let debounce_elapsed = last_fs_change
+            .map(|t| t.elapsed() >= debounce)
+            .unwrap_or(true);
+
+        if (pending_sync && debounce_elapsed && next_retry_at.is_none()) || retry_due {
+            let source_ep = LocalEndpoint::new(&job.source.path);
+            let target_ep = LocalEndpoint::new(&job.target.path);
+            let src_probe = source_ep.probe(
+                job.source.expected_marker_id.as_deref(),
+                job.source.require_marker,
+            );
+            let dst_probe = target_ep.probe(
+                job.target.expected_marker_id.as_deref(),
+                job.target.require_marker,
+            );
+
+            if !src_probe.is_ready() || !dst_probe.is_ready() {
+                let reason = format!(
+                    "source={src_probe:?}, target={dst_probe:?}"
+                );
+                let delay_secs = backoff_for_attempt(reconnect_attempt);
+                if reconnect_attempt == 0 {
+                    tracing::warn!(job_id = %job.id, job = %job.name, %reason, "Target unavailable, entering automatic reconnect loop");
+                    if let Ok(prefs) = service.get_preferences() {
+                        send_ntfy_async(
+                            &prefs.ntfy,
+                            &format!("Synvero: {} waiting for target", job.name),
+                            &format!("Target unavailable. Retrying automatically in {delay_secs}s."),
+                            true,
+                        );
+                    }
+                }
+                reconnect_attempt = reconnect_attempt.saturating_add(1);
+                next_retry_at = Some(Instant::now() + Duration::from_secs(u64::from(delay_secs)));
+                update_phase(
+                    &states,
+                    &job.id,
+                    RuntimeJobPhase::WaitingForTarget {
+                        retry_in_secs: delay_secs,
+                        attempt: reconnect_attempt,
+                        reason,
+                    },
+                );
+            } else {
+                // Target is reachable! Run catch-up sync.
+                let was_offline = reconnect_attempt > 0;
+                reconnect_attempt = 0;
+                next_retry_at = None;
+                pending_sync = false;
+                last_fs_change = None;
+                last_periodic_run = Instant::now();
+
+                update_phase(&states, &job.id, RuntimeJobPhase::Syncing);
+                match service.execute_job(&job.id, false) {
+                    Ok(res) => {
+                        tracing::info!(
+                            job_id = %job.id,
+                            copied = res.run.files_copied,
+                            updated = res.run.files_updated,
+                            deleted = res.run.files_deleted,
+                            reconnected = was_offline,
+                            "Background sync completed"
+                        );
+                        if let Ok(prefs) = service.get_preferences() {
+                            if res.run.error_count > 0 {
+                                send_ntfy_async(
+                                    &prefs.ntfy,
+                                    &format!("Synvero: {} partial failure", job.name),
+                                    &format!("{} file(s) failed during sync.", res.run.error_count),
+                                    true,
+                                );
+                            } else if res.run.files_copied + res.run.files_updated + res.run.files_deleted > 0 {
+                                send_ntfy_async(
+                                    &prefs.ntfy,
+                                    &format!("Synvero: {} synced", job.name),
+                                    &format!(
+                                        "+{} copied, {} updated, {} deleted",
+                                        res.run.files_copied,
+                                        res.run.files_updated,
+                                        res.run.files_deleted
+                                    ),
+                                    false,
+                                );
+                            }
+                        }
+                        update_phase(&states, &job.id, RuntimeJobPhase::Watching);
+                    }
+                    Err(EngineError::EndpointUnavailable { reason, .. }) => {
+                        let delay_secs = backoff_for_attempt(0);
+                        reconnect_attempt = 1;
+                        next_retry_at =
+                            Some(Instant::now() + Duration::from_secs(u64::from(delay_secs)));
+                        pending_sync = true;
+                        update_phase(
+                            &states,
+                            &job.id,
+                            RuntimeJobPhase::WaitingForTarget {
+                                retry_in_secs: delay_secs,
+                                attempt: 1,
+                                reason,
+                            },
+                        );
+                    }
+                    Err(err) => {
+                        tracing::error!(job_id = %job.id, error = %err, "Background sync failed");
+                        if let Ok(prefs) = service.get_preferences() {
+                            send_ntfy_async(
+                                &prefs.ntfy,
+                                &format!("Synvero: {} error", job.name),
+                                &err.to_string(),
+                                true,
+                            );
+                        }
+                        update_phase(
+                            &states,
+                            &job.id,
+                            RuntimeJobPhase::Error {
+                                message: err.to_string(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        thread::sleep(Duration::from_millis(300));
+    }
+}
+
+fn start_local_watcher(source_path: &str, tx: mpsc::Sender<()>) -> Option<RecommendedWatcher> {
+    let root = Path::new(source_path);
+    let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
+        if let Ok(event) = res {
+            let relevant = event.paths.iter().any(|p| {
+                let s = p.to_string_lossy().replace('\\', "/");
+                !is_internal_artifact(&s)
+            });
+            if relevant {
+                let _ = tx.send(());
+            }
+        }
+    })
+    .ok()?;
+
+    if let Err(err) = watcher.watch(root, RecursiveMode::Recursive) {
+        tracing::warn!(path = %source_path, error = %err, "Failed to watch source directory");
+        return None;
+    }
+    Some(watcher)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use synvero_core::{
+        CompareMethod, DeletionGuardConfig, DeletionPolicy, EndpointConfig, FilterConfig,
+        SyncMode, TransferConfig,
+    };
+    use synvero_state::AppPaths;
+    use tempfile::tempdir;
+
+    #[test]
+    fn backoff_sequence_caps_at_60_seconds() {
+        assert_eq!(backoff_for_attempt(0), 5);
+        assert_eq!(backoff_for_attempt(1), 15);
+        assert_eq!(backoff_for_attempt(2), 30);
+        assert_eq!(backoff_for_attempt(3), 60);
+        assert_eq!(backoff_for_attempt(10), 60);
+    }
+
+    #[test]
+    fn realtime_worker_recovers_after_target_appears() {
+        let root = tempdir().unwrap();
+        let data_dir = root.path().join("data");
+        let src_dir = root.path().join("src");
+        let dst_dir = root.path().join("nas_share");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join("hello.txt"), b"from-pc").unwrap();
+
+        let paths = AppPaths::from_portable_root(&data_dir, true).unwrap();
+        let svc = Arc::new(SynveroService::from_paths(paths).unwrap());
+        let job = svc
+            .upsert_job(JobConfig {
+                id: String::new(),
+                name: "Realtime NAS".into(),
+                source: EndpointConfig {
+                    path: src_dir.display().to_string(),
+                    expected_marker_id: None,
+                    require_marker: false,
+                },
+                target: EndpointConfig {
+                    path: dst_dir.display().to_string(),
+                    expected_marker_id: None,
+                    require_marker: false,
+                },
+                mode: SyncMode::Update,
+                compare_method: CompareMethod::SizeAndTime,
+                filters: FilterConfig::default(),
+                deletion_guard: DeletionGuardConfig::default(),
+                deletion_policy: DeletionPolicy::default(),
+                transfer: TransferConfig::default(),
+                trigger: TriggerConfig::Realtime {
+                    debounce_secs: 1,
+                    fallback_scan_minutes: 0,
+                },
+                timestamp_tolerance_secs: 2,
+                enabled: true,
+            })
+            .unwrap();
+
+        let runtime = RuntimeManager::new(Arc::clone(&svc));
+        runtime.reload_jobs();
+
+        // Give worker a moment to observe target unavailable (NAS offline)
+        thread::sleep(Duration::from_millis(600));
+        let snap = runtime.snapshot_for(&job.id, &job.trigger);
+        assert!(matches!(snap.phase, RuntimeJobPhase::WaitingForTarget { .. }));
+
+        // Now bring "NAS" online; worker retries after 5s backoff and catches up automatically
+        fs::create_dir_all(&dst_dir).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(9);
+        while Instant::now() < deadline {
+            if dst_dir.join("hello.txt").exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+
+        runtime.stop_all();
+        assert_eq!(fs::read(dst_dir.join("hello.txt")).unwrap(), b"from-pc");
+    }
+}

@@ -10,19 +10,19 @@
 - Tauri 2 + React + TypeScript desktop UI (Dashboard, 4-step Job Wizard, Dry-Run Preview, Activity History, Settings, DE/EN, Dark/Light/System)
 - Automated Windows & Linux CI building NSIS `.exe` installer and Portable `.zip`
 
-## v0.2.0 — Versioning, Concurrency & Polish (Current)
+## v0.2.0 — Versioning, Concurrency & Polish (Done)
 - Recycle Bin (`trash`) & retention-based file versioning (`.synvero-versions`, max versions & max age days) for overwritten/deleted files
 - Parallel file transfer worker pool (`1–16` workers) with shared configurable bandwidth throttling
 - Per-file locked-file retry with exponential backoff and granular partial-failure reporting
 - Validated TOML config import/export (CLI & Settings UI) and virtualized preview list with search & action filters
-- Automatic GitHub Release publishing for `v*` tags (direct `.exe` and Portable `.zip` downloads)
 
-## v0.3.0 — Real-Time Daemon, NAS Reconnect & System Tray
-- Dedicated `synvero-daemon` background process (~10–25 MB RAM) + Named Pipe IPC
-- Job state machine (`Watching` ⇄ `WaitingForTarget` with `5s → 15s → 30s → 60s` backoff)
-- Local `notify` file watcher with debounce + post-reconnect catch-up scan
-- Windows network-change, sleep/resume, and USB volume arrival (Volume-GUID) detection
-- System tray with true window close (0 WebView RAM in background), autostart, schedules, Windows notifications & `ntfy`
+## v0.3.0 — Real-Time Sync, NAS Reconnect, Autostart, Tray & Diagnostics (Current)
+- Background `RuntimeManager` with `notify` local file watcher, configurable debounce, and interval scheduling
+- Persistent job state machine (`Watching` ⇄ `WaitingForTarget` with `5s → 15s → 30s → 60s` backoff) + automatic catch-up sync after NAS/USB reconnect
+- Native System Tray with close-to-tray background operation and pause/resume controls
+- Per-user OS autostart (Windows `HKCU\...\Run`, Linux `~/.config/autostart/synvero.desktop`) with optional start minimized
+- Daily rotating file logging (`tracing-appender`), panic crash reports (`logs/crash-*.log`), diagnostics viewer, and Homelab `ntfy` notifications
+- Main-only CI pipeline with automatic `CHANGELOG.md`-backed GitHub Releases on `[release]` commits
 
 ## v0.4.0 — Two-Way Sync & Conflict Center
 - 3-way merge planner using the SQLite baseline

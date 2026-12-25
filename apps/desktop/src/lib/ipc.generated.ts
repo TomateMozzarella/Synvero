@@ -31,7 +31,17 @@ max_retries: number,
  */
 retry_delay_ms: number, };
 
-export type JobConfig = { id: string, name: string, source: EndpointConfig, target: EndpointConfig, mode: SyncMode, compare_method: CompareMethod, filters: FilterConfig, deletion_guard: DeletionGuardConfig, deletion_policy: DeletionPolicy, transfer: TransferConfig, 
+export type TriggerConfig = { "kind": "manual" } | { "kind": "realtime", 
+/**
+ * Quiet window in seconds after the last file change before syncing.
+ */
+debounce_secs: number, 
+/**
+ * Optional periodic catch-up scan interval in minutes (0 = disabled).
+ */
+fallback_scan_minutes: number, } | { "kind": "interval", every_minutes: number, };
+
+export type JobConfig = { id: string, name: string, source: EndpointConfig, target: EndpointConfig, mode: SyncMode, compare_method: CompareMethod, filters: FilterConfig, deletion_guard: DeletionGuardConfig, deletion_policy: DeletionPolicy, transfer: TransferConfig, trigger: TriggerConfig, 
 /**
  * Timestamp comparison tolerance in seconds (default 2s for FAT32/exFAT/SMB).
  */
@@ -65,9 +75,17 @@ export type ThemePreference = "system" | "light" | "dark";
 
 export type LanguagePreference = "en" | "de";
 
-export type AppPreferences = { language: LanguagePreference, theme: ThemePreference, };
+export type NtfyConfig = { enabled: boolean, server_url: string, topic: string, notify_on_error: boolean, notify_on_success: boolean, };
 
-export type AppInfo = { version: string, portable_mode: boolean, config_path: string, data_dir: string, };
+export type AppPreferences = { language: LanguagePreference, theme: ThemePreference, start_on_boot: boolean, start_minimized_to_tray: boolean, close_to_tray: boolean, ntfy: NtfyConfig, };
 
-export type JobOverview = { job: JobConfig, source_probe: ProbeStatus, target_probe: ProbeStatus, last_run: RunRecord | null, };
+export type AppInfo = { version: string, portable_mode: boolean, config_path: string, data_dir: string, logs_dir: string, };
+
+export type RuntimeJobPhase = { "phase": "manual_only" } | { "phase": "watching" } | { "phase": "waiting_for_target", retry_in_secs: number, attempt: number, reason: string, } | { "phase": "syncing" } | { "phase": "paused" } | { "phase": "error", message: string, };
+
+export type RuntimeJobSnapshot = { job_id: string, phase: RuntimeJobPhase, last_event_ms: number | null, };
+
+export type DiagnosticsSummary = { logs_dir: string, latest_log_file: string | null, crash_reports: Array<string>, recent_log_lines: Array<string>, };
+
+export type JobOverview = { job: JobConfig, source_probe: ProbeStatus, target_probe: ProbeStatus, last_run: RunRecord | null, runtime: RuntimeJobSnapshot, };
 

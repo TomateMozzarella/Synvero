@@ -1,13 +1,16 @@
 use std::sync::Arc;
 
 use synvero_core::{
-    AppInfo, AppPreferences, ExecutionResult, JobConfig, JobOverview, RunRecord, SyncPlan,
+    AppInfo, AppPreferences, DiagnosticsSummary, ExecutionResult, JobConfig, JobOverview,
+    RunRecord, SyncPlan,
 };
-use synvero_engine::SynveroService;
+use synvero_engine::notify_ntfy::send_ntfy_async;
+use synvero_engine::{RuntimeManager, SynveroService};
 use tauri::State;
 
 pub struct AppState {
     pub service: Arc<SynveroService>,
+    pub runtime: Arc<RuntimeManager>,
 }
 
 #[tauri::command]
@@ -25,6 +28,9 @@ pub fn update_preferences(
     state: State<'_, AppState>,
     prefs: AppPreferences,
 ) -> Result<AppPreferences, String> {
+    if let Err(err) = synvero_state::sync_autostart(prefs.start_on_boot, prefs.start_minimized_to_tray) {
+        tracing::warn!(error = %err, "Failed to update OS autostart entry");
+    }
     state
         .service
         .update_preferences(prefs)
@@ -34,19 +40,28 @@ pub fn update_preferences(
 #[tauri::command]
 pub async fn list_job_overviews(state: State<'_, AppState>) -> Result<Vec<JobOverview>, String> {
     let service = Arc::clone(&state.service);
-    tokio::task::spawn_blocking(move || service.list_job_overviews().map_err(|e| e.to_string()))
-        .await
-        .map_err(|e| format!("task join error: {e}"))?
+    let runtime = Arc::clone(&state.runtime);
+    tokio::task::spawn_blocking(move || {
+        service
+            .list_job_overviews_with_runtime(|job| runtime.snapshot_for(&job.id, &job.trigger))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("task join error: {e}"))?
 }
 
 #[tauri::command]
 pub fn upsert_job(state: State<'_, AppState>, job: JobConfig) -> Result<JobConfig, String> {
-    state.service.upsert_job(job).map_err(|e| e.to_string())
+    let saved = state.service.upsert_job(job).map_err(|e| e.to_string())?;
+    state.runtime.reload_jobs();
+    Ok(saved)
 }
 
 #[tauri::command]
 pub fn delete_job(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
-    state.service.delete_job(&job_id).map_err(|e| e.to_string())
+    state.service.delete_job(&job_id).map_err(|e| e.to_string())?;
+    state.runtime.reload_jobs();
+    Ok(())
 }
 
 #[tauri::command]
@@ -105,8 +120,47 @@ pub fn export_config_toml(state: State<'_, AppState>) -> Result<String, String> 
 
 #[tauri::command]
 pub fn import_config_toml(state: State<'_, AppState>, raw_toml: String) -> Result<usize, String> {
-    state
+    let count = state
         .service
         .import_config_toml(&raw_toml)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    state.runtime.reload_jobs();
+    Ok(count)
+}
+
+#[tauri::command]
+pub fn get_runtime_paused(state: State<'_, AppState>) -> bool {
+    state.runtime.is_paused()
+}
+
+#[tauri::command]
+pub fn set_runtime_paused(state: State<'_, AppState>, paused: bool) -> bool {
+    state.runtime.set_paused(paused);
+    state.runtime.is_paused()
+}
+
+#[tauri::command]
+pub fn get_diagnostics(state: State<'_, AppState>) -> DiagnosticsSummary {
+    state.service.get_diagnostics(120)
+}
+
+#[tauri::command]
+pub fn test_ntfy(state: State<'_, AppState>) -> Result<(), String> {
+    let mut cfg = state
+        .service
+        .get_preferences()
+        .map_err(|e| e.to_string())?
+        .ntfy;
+    cfg.enabled = true;
+    cfg.notify_on_success = true;
+    if cfg.topic.trim().is_empty() {
+        return Err("ntfy topic is empty".to_string());
+    }
+    send_ntfy_async(
+        &cfg,
+        "Synvero Test Notification",
+        "Synvero Homelab notifications are configured and working.",
+        false,
+    );
+    Ok(())
 }

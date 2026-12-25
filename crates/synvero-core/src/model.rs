@@ -120,6 +120,22 @@ impl Default for TransferConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TriggerConfig {
+    #[default]
+    Manual,
+    Realtime {
+        /// Quiet window in seconds after the last file change before syncing.
+        debounce_secs: u32,
+        /// Optional periodic catch-up scan interval in minutes (0 = disabled).
+        fallback_scan_minutes: u32,
+    },
+    Interval {
+        every_minutes: u32,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct JobConfig {
     pub id: String,
@@ -137,6 +153,8 @@ pub struct JobConfig {
     pub deletion_policy: DeletionPolicy,
     #[serde(default)]
     pub transfer: TransferConfig,
+    #[serde(default)]
+    pub trigger: TriggerConfig,
     /// Timestamp comparison tolerance in seconds (default 2s for FAT32/exFAT/SMB).
     #[serde(default = "default_timestamp_tolerance_secs")]
     pub timestamp_tolerance_secs: u32,
@@ -302,11 +320,49 @@ pub enum LanguagePreference {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct NtfyConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_ntfy_server")]
+    pub server_url: String,
+    #[serde(default)]
+    pub topic: String,
+    #[serde(default = "default_true")]
+    pub notify_on_error: bool,
+    #[serde(default)]
+    pub notify_on_success: bool,
+}
+
+fn default_ntfy_server() -> String {
+    "https://ntfy.sh".to_string()
+}
+
+impl Default for NtfyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server_url: default_ntfy_server(),
+            topic: String::new(),
+            notify_on_error: true,
+            notify_on_success: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct AppPreferences {
     #[serde(default)]
     pub language: LanguagePreference,
     #[serde(default)]
     pub theme: ThemePreference,
+    #[serde(default)]
+    pub start_on_boot: bool,
+    #[serde(default)]
+    pub start_minimized_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default)]
+    pub ntfy: NtfyConfig,
 }
 
 impl Default for AppPreferences {
@@ -314,6 +370,10 @@ impl Default for AppPreferences {
         Self {
             language: LanguagePreference::En,
             theme: ThemePreference::System,
+            start_on_boot: false,
+            start_minimized_to_tray: false,
+            close_to_tray: true,
+            ntfy: NtfyConfig::default(),
         }
     }
 }
@@ -324,6 +384,41 @@ pub struct AppInfo {
     pub portable_mode: bool,
     pub config_path: String,
     pub data_dir: String,
+    pub logs_dir: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum RuntimeJobPhase {
+    #[default]
+    ManualOnly,
+    Watching,
+    WaitingForTarget {
+        retry_in_secs: u32,
+        attempt: u32,
+        reason: String,
+    },
+    Syncing,
+    Paused,
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct RuntimeJobSnapshot {
+    pub job_id: String,
+    pub phase: RuntimeJobPhase,
+    #[ts(type = "number | null")]
+    pub last_event_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DiagnosticsSummary {
+    pub logs_dir: String,
+    pub latest_log_file: Option<String>,
+    pub crash_reports: Vec<String>,
+    pub recent_log_lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -332,4 +427,5 @@ pub struct JobOverview {
     pub source_probe: ProbeStatus,
     pub target_probe: ProbeStatus,
     pub last_run: Option<RunRecord>,
+    pub runtime: RuntimeJobSnapshot,
 }

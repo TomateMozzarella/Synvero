@@ -191,6 +191,7 @@ mod tests {
             deletion_guard: DeletionGuardConfig::default(),
             deletion_policy: synvero_core::DeletionPolicy::default(),
             transfer: synvero_core::TransferConfig::default(),
+            trigger: synvero_core::TriggerConfig::default(),
             timestamp_tolerance_secs: 2,
             enabled: true,
         });

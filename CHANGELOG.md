@@ -1,0 +1,32 @@
+# Changelog
+
+All notable changes to **Synvero** are documented in this file.
+
+## [0.3.0] - 2026-12-25
+
+### Added
+- **Real-Time Sync & Automatic NAS Reconnect:** Background runtime manager with `notify` local file watching, configurable debounce, interval scheduling, and a persistent job state machine (`Watching` ⇄ `WaitingForTarget` with `5s → 15s → 30s → 60s` backoff) that automatically catches up once a NAS or USB drive reconnects.
+- **System Tray & Background Operation:** Native tray icon with quick actions (*Show Synvero*, *Pause/Resume Background Sync*, *Quit*) and optional close-to-tray behavior so background jobs continue running when the window is closed.
+- **Autostart on Login:** Optional start-with-OS support (Windows `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` without admin rights; Linux `~/.config/autostart/synvero.desktop`), including optional start minimized to tray.
+- **File Logging & Crash Reports:** Daily rotating log files (`logs/synvero.YYYY-MM-DD.log`) and a global panic hook writing crash reports (`logs/crash-*.log`) with version, OS, and backtrace. Diagnostics panel in Settings to inspect logs and crash reports.
+- **Homelab `ntfy` Notifications:** Optional `ntfy` endpoint & topic configuration for sync errors, target-offline alerts, and completed runs.
+
+### Changed
+- Consolidated CI to run exclusively on `main` (eliminating duplicate tag runs) and publish GitHub Releases automatically with notes extracted from `CHANGELOG.md`.
+
+## [0.2.0] - 2026-12-25
+
+### Added
+- Recycle Bin (`trash`) and retention-based file versioning (`.synvero-versions`, configurable max versions and max age in days) for overwritten and deleted files.
+- Parallel file transfer worker pool (`1–16` workers) with shared bandwidth throttling (`KB/s`) and exponential retry backoff for locked files.
+- Validated TOML configuration export/import in CLI and Settings UI.
+- Virtualized dry-run preview list with path search and action filter chips.
+
+## [0.1.0] - 2026-12-25
+
+### Added
+- Modular Rust workspace (`synvero-core`, `synvero-storage`, `synvero-state`, `synvero-engine`, `synvero-cli`, `xtask`, Tauri 2 desktop app).
+- Deterministic `Probe → Scan → Plan → Execute` sync pipeline with `Update`, `Mirror`, `AddOnly`, and `Restore` modes.
+- `.synvero-target` identity marker verification, atomic temp-file writes, mass-deletion safety guard, glob filters, and optional BLAKE3 content hashing.
+- Portable (`portable.mode` → `./data`) and Installed (`%APPDATA%` / `%LOCALAPPDATA%`) Windows modes from a single build.
+- React + TypeScript + Tailwind desktop UI with English/German localization and System/Light/Dark themes.

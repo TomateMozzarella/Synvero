@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
+  Bell,
   Download,
   Eye,
+  FileWarning,
   FolderSync,
   LayoutDashboard,
+  Pause,
   Pencil,
   Play,
   Plus,
@@ -16,11 +19,13 @@ import {
 import type {
   AppInfo,
   AppPreferences,
+  DiagnosticsSummary,
   JobConfig,
   JobOverview,
   ProbeStatus,
   RunErrorItem,
   RunRecord,
+  RuntimeJobPhase,
   SyncPlan,
 } from "./lib/ipc.generated";
 import { api, formatBytes } from "./lib/api";
@@ -30,12 +35,29 @@ import { PreviewDrawer } from "./components/PreviewDrawer";
 
 type NavTab = "overview" | "activity" | "settings";
 
+const DEFAULT_PREFS: AppPreferences = {
+  language: "en",
+  theme: "system",
+  start_on_boot: false,
+  start_minimized_to_tray: false,
+  close_to_tray: true,
+  ntfy: {
+    enabled: false,
+    server_url: "https://ntfy.sh",
+    topic: "",
+    notify_on_error: true,
+    notify_on_success: false,
+  },
+};
+
 export default function App() {
   const [tab, setTab] = useState<NavTab>("overview");
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
-  const [prefs, setPrefs] = useState<AppPreferences>({ language: "en", theme: "system" });
+  const [prefs, setPrefs] = useState<AppPreferences>(DEFAULT_PREFS);
   const [overviews, setOverviews] = useState<JobOverview[]>([]);
   const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [runtimePaused, setRuntimePaused] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerInfo, setBannerInfo] = useState<string | null>(null);
@@ -69,16 +91,20 @@ export default function App() {
     setLoading(true);
     setBannerError(null);
     try {
-      const [info, loadedPrefs, jobs, history] = await Promise.all([
+      const [info, loadedPrefs, jobs, history, paused, diag] = await Promise.all([
         api.getAppInfo(),
         api.getPreferences(),
         api.listJobOverviews(),
         api.listRuns(null, 50),
+        api.getRuntimePaused(),
+        api.getDiagnostics(),
       ]);
       setAppInfo(info);
       setPrefs(loadedPrefs);
       setOverviews(jobs);
       setRuns(history);
+      setRuntimePaused(paused);
+      setDiagnostics(diag);
     } catch (err) {
       setBannerError(String(err));
     } finally {
@@ -90,10 +116,36 @@ export default function App() {
     void reloadAll();
   }, [reloadAll]);
 
+  // Periodically refresh live runtime states (Watching / WaitingForTarget / Syncing) while on Overview.
+  useEffect(() => {
+    if (tab !== "overview") return;
+    const timer = window.setInterval(async () => {
+      try {
+        const [jobs, paused] = await Promise.all([api.listJobOverviews(), api.getRuntimePaused()]);
+        setOverviews(jobs);
+        setRuntimePaused(paused);
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [tab]);
+
   const handleUpdatePrefs = async (next: AppPreferences) => {
     setPrefs(next);
     try {
       await api.updatePreferences(next);
+    } catch (err) {
+      setBannerError(String(err));
+    }
+  };
+
+  const handleToggleRuntimePause = async () => {
+    try {
+      const next = await api.setRuntimePaused(!runtimePaused);
+      setRuntimePaused(next);
+      const jobs = await api.listJobOverviews();
+      setOverviews(jobs);
     } catch (err) {
       setBannerError(String(err));
     }
@@ -172,6 +224,18 @@ export default function App() {
     }
   };
 
+  const handleTestNtfy = async () => {
+    setBannerError(null);
+    setBannerInfo(null);
+    try {
+      await api.updatePreferences(prefs);
+      await api.testNtfy();
+      setBannerInfo(t.ntfyTestSent);
+    } catch (err) {
+      setBannerError(String(err));
+    }
+  };
+
   const readyCount = overviews.filter(
     (o) => o.source_probe.status === "ready" && o.target_probe.status === "ready"
   ).length;
@@ -197,6 +261,43 @@ export default function App() {
       <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
         <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
         {t.statusOffline}
+      </span>
+    );
+  };
+
+  const renderRuntimeBadge = (phase: RuntimeJobPhase) => {
+    if (phase.phase === "manual_only") return null;
+    if (phase.phase === "watching") {
+      return (
+        <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+          {t.runtimeWatching}
+        </span>
+      );
+    }
+    if (phase.phase === "syncing") {
+      return (
+        <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+          {t.runtimeSyncing}
+        </span>
+      );
+    }
+    if (phase.phase === "paused") {
+      return (
+        <span className="rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+          {t.runtimePaused}
+        </span>
+      );
+    }
+    if (phase.phase === "waiting_for_target") {
+      return (
+        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+          {t.runtimeWaiting} ({phase.retry_in_secs}s · #{phase.attempt})
+        </span>
+      );
+    }
+    return (
+      <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+        {phase.message}
       </span>
     );
   };
@@ -275,9 +376,21 @@ export default function App() {
 
         {tab === "overview" && (
           <div className="space-y-6">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h1 className="text-2xl font-semibold tracking-tight">{t.navOverview}</h1>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleToggleRuntimePause()}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-medium ${
+                    runtimePaused
+                      ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+                      : "border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  {runtimePaused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+                  {runtimePaused ? t.resumeBackground : t.pauseBackground}
+                </button>
                 <button
                   type="button"
                   onClick={() => void reloadAll()}
@@ -338,22 +451,20 @@ export default function App() {
               </div>
             ) : (
               <div className="space-y-3">
-                {overviews.map(({ job, target_probe, last_run }) => (
+                {overviews.map(({ job, target_probe, last_run, runtime }) => (
                   <div
                     key={job.id}
                     className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs transition hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-4">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
                           <h3 className="text-base font-semibold">{job.name}</h3>
                           <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                             {job.mode}
                           </span>
-                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                            {job.deletion_policy.policy}
-                          </span>
                           {renderProbeBadge(target_probe)}
+                          {renderRuntimeBadge(runtime.phase)}
                         </div>
                         <div className="mt-1.5 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
                           {job.source.path} → {job.target.path}
@@ -453,7 +564,7 @@ export default function App() {
         )}
 
         {tab === "settings" && (
-          <div className="max-w-2xl space-y-6">
+          <div className="max-w-3xl space-y-6">
             <h1 className="text-2xl font-semibold tracking-tight">{t.settingsTitle}</h1>
 
             <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
@@ -505,6 +616,125 @@ export default function App() {
             </div>
 
             <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <div className="text-sm font-semibold">{t.autostartTitle}</div>
+              <label className="flex items-center gap-2.5 text-sm">
+                <input
+                  type="checkbox"
+                  checked={prefs.start_on_boot}
+                  onChange={(e) =>
+                    void handleUpdatePrefs({ ...prefs, start_on_boot: e.target.checked })
+                  }
+                />
+                {t.startOnBoot}
+              </label>
+              <label className="flex items-center gap-2.5 text-sm">
+                <input
+                  type="checkbox"
+                  checked={prefs.start_minimized_to_tray}
+                  onChange={(e) =>
+                    void handleUpdatePrefs({ ...prefs, start_minimized_to_tray: e.target.checked })
+                  }
+                />
+                {t.startMinimized}
+              </label>
+              <label className="flex items-center gap-2.5 text-sm">
+                <input
+                  type="checkbox"
+                  checked={prefs.close_to_tray}
+                  onChange={(e) =>
+                    void handleUpdatePrefs({ ...prefs, close_to_tray: e.target.checked })
+                  }
+                />
+                {t.closeToTray}
+              </label>
+            </div>
+
+            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-sm font-semibold">
+                  <Bell className="h-4 w-4 text-blue-500" />
+                  {t.ntfyTitle}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleTestNtfy()}
+                  className="rounded-lg border border-slate-200 px-3 py-1 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                >
+                  {t.ntfyTest}
+                </button>
+              </div>
+
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={prefs.ntfy.enabled}
+                  onChange={(e) =>
+                    void handleUpdatePrefs({
+                      ...prefs,
+                      ntfy: { ...prefs.ntfy, enabled: e.target.checked },
+                    })
+                  }
+                />
+                {t.ntfyEnable}
+              </label>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs text-slate-500">{t.ntfyServer}</label>
+                  <input
+                    value={prefs.ntfy.server_url}
+                    onChange={(e) =>
+                      setPrefs({ ...prefs, ntfy: { ...prefs.ntfy, server_url: e.target.value } })
+                    }
+                    onBlur={() => void handleUpdatePrefs(prefs)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-500">{t.ntfyTopic}</label>
+                  <input
+                    value={prefs.ntfy.topic}
+                    onChange={(e) =>
+                      setPrefs({ ...prefs, ntfy: { ...prefs.ntfy, topic: e.target.value } })
+                    }
+                    onBlur={() => void handleUpdatePrefs(prefs)}
+                    placeholder="synvero-homelab"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-4 pt-1 text-xs">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={prefs.ntfy.notify_on_error}
+                    onChange={(e) =>
+                      void handleUpdatePrefs({
+                        ...prefs,
+                        ntfy: { ...prefs.ntfy, notify_on_error: e.target.checked },
+                      })
+                    }
+                  />
+                  {t.ntfyOnError}
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={prefs.ntfy.notify_on_success}
+                    onChange={(e) =>
+                      void handleUpdatePrefs({
+                        ...prefs,
+                        ntfy: { ...prefs.ntfy, notify_on_success: e.target.checked },
+                      })
+                    }
+                  />
+                  {t.ntfyOnSuccess}
+                </label>
+              </div>
+            </div>
+
+            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               <div className="text-sm font-semibold">{t.configBackupTitle}</div>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -532,6 +762,40 @@ export default function App() {
                 />
               </div>
             </div>
+
+            {diagnostics && (
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 text-xs dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-sm font-semibold">
+                    <FileWarning className="h-4 w-4 text-slate-500" />
+                    {t.diagnosticsTitle}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void reloadAll()}
+                    className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                  >
+                    {t.refresh}
+                  </button>
+                </div>
+                <div>
+                  <span className="text-slate-500">{t.crashReports}: </span>
+                  <span className="font-mono">
+                    {diagnostics.crash_reports.length > 0
+                      ? diagnostics.crash_reports.join(", ")
+                      : t.noCrashReports}
+                  </span>
+                </div>
+                <div>
+                  <div className="mb-1 text-slate-500">{t.recentLogs}</div>
+                  <pre className="max-h-44 overflow-auto rounded-lg bg-slate-950 p-3 font-mono text-[11px] text-slate-200">
+                    {diagnostics.recent_log_lines.length > 0
+                      ? diagnostics.recent_log_lines.join("\n")
+                      : "(no log lines yet)"}
+                  </pre>
+                </div>
+              </div>
+            )}
 
             {appInfo && (
               <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-5 text-xs dark:border-slate-800 dark:bg-slate-900">

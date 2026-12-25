@@ -6,6 +6,7 @@ import type {
   JobConfig,
   LanguagePreference,
   SyncMode,
+  TriggerConfig,
 } from "../lib/ipc.generated";
 import { api } from "../lib/api";
 import { getTranslations } from "../i18n/translations";
@@ -34,6 +35,21 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
   const [compareMethod, setCompareMethod] = useState<CompareMethod>(
     initialJob?.compare_method ?? "size_and_time"
   );
+
+  const initialTrigger = initialJob?.trigger ?? { kind: "manual" as const };
+  const [triggerKind, setTriggerKind] = useState<"manual" | "realtime" | "interval">(
+    initialTrigger.kind
+  );
+  const [debounceSecs, setDebounceSecs] = useState(
+    initialTrigger.kind === "realtime" ? initialTrigger.debounce_secs : 4
+  );
+  const [fallbackMinutes, setFallbackMinutes] = useState(
+    initialTrigger.kind === "realtime" ? initialTrigger.fallback_scan_minutes : 15
+  );
+  const [everyMinutes, setEveryMinutes] = useState(
+    initialTrigger.kind === "interval" ? initialTrigger.every_minutes : 30
+  );
+
   const [excludesText, setExcludesText] = useState(
     (initialJob?.filters.exclude_globs ?? DEFAULT_EXCLUDES).join("\n")
   );
@@ -105,6 +121,23 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
     };
   };
 
+  const buildTrigger = (): TriggerConfig => {
+    if (triggerKind === "realtime") {
+      return {
+        kind: "realtime",
+        debounce_secs: Math.max(1, Number(debounceSecs) || 4),
+        fallback_scan_minutes: Math.max(0, Number(fallbackMinutes) || 0),
+      };
+    }
+    if (triggerKind === "interval") {
+      return {
+        kind: "interval",
+        every_minutes: Math.max(1, Number(everyMinutes) || 30),
+      };
+    }
+    return { kind: "manual" };
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setError(null);
@@ -146,6 +179,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
           max_retries: Math.min(10, Math.max(0, Number(maxRetries) || 0)),
           retry_delay_ms: initialJob?.transfer.retry_delay_ms ?? 400,
         },
+        trigger: buildTrigger(),
         timestamp_tolerance_secs: initialJob?.timestamp_tolerance_secs ?? 2,
         enabled: initialJob?.enabled ?? true,
       };
@@ -353,6 +387,75 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                     {t.compareHash}
                   </button>
                 </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {t.triggerLabel}
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ["manual", t.triggerManual],
+                      ["realtime", t.triggerRealtime],
+                      ["interval", t.triggerInterval],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setTriggerKind(val)}
+                      className={`rounded-lg border px-2.5 py-2 text-xs font-medium ${
+                        triggerKind === val
+                          ? "border-blue-600 bg-blue-50/70 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300"
+                          : "border-slate-200 dark:border-slate-800"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {triggerKind === "realtime" && (
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-500">{t.debounceSecs}</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={300}
+                        value={debounceSecs}
+                        onChange={(e) => setDebounceSecs(Number(e.target.value))}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-500">
+                        {t.fallbackMinutes}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={1440}
+                        value={fallbackMinutes}
+                        onChange={(e) => setFallbackMinutes(Number(e.target.value))}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </div>
+                  </div>
+                )}
+                {triggerKind === "interval" && (
+                  <div className="mt-3">
+                    <label className="mb-1 block text-xs text-slate-500">{t.everyMinutes}</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10080}
+                      value={everyMinutes}
+                      onChange={(e) => setEveryMinutes(Number(e.target.value))}
+                      className="w-40 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                )}
               </div>
             </div>
           )}

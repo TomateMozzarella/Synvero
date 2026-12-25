@@ -19,7 +19,8 @@ tauri-build = { version = "2", features = [] }
 serde.workspace = true
 synvero-core.workspace = true
 synvero-engine.workspace = true
-tauri = { version = "2", features = [] }
+synvero-state.workspace = true
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tokio.workspace = true
-tracing-subscriber.workspace = true
+tracing.workspace = true

@@ -3,23 +3,109 @@ mod commands;
 use std::sync::Arc;
 
 use commands::AppState;
-use synvero_engine::SynveroService;
+use synvero_engine::{RuntimeManager, SynveroService};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "synvero=info".into()),
-        )
-        .try_init();
+    let service = Arc::new(SynveroService::open_default().expect("failed to initialize SynveroService"));
+    let _log_guard =
+        synvero_state::init_logging_and_crash_hook(&service.paths().logs_dir, env!("CARGO_PKG_VERSION"));
 
-    let service = SynveroService::open_default().expect("failed to initialize SynveroService");
+    let runtime = Arc::new(RuntimeManager::new(Arc::clone(&service)));
+    runtime.reload_jobs();
+
+    let start_minimized_arg = std::env::args().any(|a| a == "--minimized");
+
+    let app_state = AppState {
+        service: Arc::clone(&service),
+        runtime: Arc::clone(&runtime),
+    };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState {
-            service: Arc::new(service),
+        .manage(app_state)
+        .setup(move |app| {
+            let show_item = MenuItem::with_id(app, "show", "Open Synvero", true, None::<&str>)?;
+            let pause_item = MenuItem::with_id(
+                app,
+                "toggle_pause",
+                "Pause / Resume Background Sync",
+                true,
+                None::<&str>,
+            )?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit Synvero", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &pause_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("Synvero — File Sync")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                    }
+                    "toggle_pause" => {
+                        let state = app.state::<AppState>();
+                        let next = !state.runtime.is_paused();
+                        state.runtime.set_paused(next);
+                    }
+                    "quit" => {
+                        let state = app.state::<AppState>();
+                        state.runtime.stop_all();
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _tray = tray_builder.build(app)?;
+
+            if start_minimized_arg {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<AppState>();
+                let close_to_tray = state
+                    .service
+                    .get_preferences()
+                    .map(|p| p.close_to_tray)
+                    .unwrap_or(true);
+                if close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    state.runtime.stop_all();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
@@ -34,6 +120,10 @@ pub fn run() {
             commands::list_runs,
             commands::export_config_toml,
             commands::import_config_toml,
+            commands::get_runtime_paused,
+            commands::set_runtime_paused,
+            commands::get_diagnostics,
+            commands::test_ntfy,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Synvero");

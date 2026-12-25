@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type {
   AppInfo,
   AppPreferences,
+  DiagnosticsSummary,
   ExecutionResult,
   JobConfig,
   JobOverview,
@@ -31,6 +32,11 @@ export const api = {
   exportConfigToml: () => invoke<string>("export_config_toml"),
   importConfigToml: (rawToml: string) =>
     invoke<number>("import_config_toml", { rawToml }),
+  getRuntimePaused: () => invoke<boolean>("get_runtime_paused"),
+  setRuntimePaused: (paused: boolean) =>
+    invoke<boolean>("set_runtime_paused", { paused }),
+  getDiagnostics: () => invoke<DiagnosticsSummary>("get_diagnostics"),
+  testNtfy: () => invoke<void>("test_ntfy"),
   pickDirectory: async (): Promise<string | null> => {
     const selected = await open({ directory: true, multiple: false });
     return typeof selected === "string" ? selected : null;

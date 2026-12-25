@@ -1,7 +1,8 @@
 use synvero_core::{
-    AppInfo, AppPreferences, ExecutionResult, JobConfig, JobOverview, RunRecord, SyncPlan,
+    AppInfo, AppPreferences, DiagnosticsSummary, ExecutionResult, JobConfig, JobOverview,
+    RunRecord, RuntimeJobPhase, RuntimeJobSnapshot, SyncPlan, TriggerConfig,
 };
-use synvero_state::{AppPaths, ConfigStore, StateDb};
+use synvero_state::{collect_diagnostics, AppPaths, ConfigStore, StateDb};
 use synvero_storage::{Endpoint, LocalEndpoint, TargetMarker};
 use uuid::Uuid;
 
@@ -29,13 +30,26 @@ impl SynveroService {
         })
     }
 
+    pub fn paths(&self) -> &AppPaths {
+        &self.paths
+    }
+
     pub fn app_info(&self) -> AppInfo {
         AppInfo {
             version: env!("CARGO_PKG_VERSION").to_string(),
             portable_mode: self.paths.portable_mode,
             config_path: self.paths.config_file().display().to_string(),
             data_dir: self.paths.data_dir.display().to_string(),
+            logs_dir: self.paths.logs_dir.display().to_string(),
         }
+    }
+
+    pub fn get_diagnostics(&self, max_lines: usize) -> DiagnosticsSummary {
+        collect_diagnostics(&self.paths.logs_dir, max_lines)
+    }
+
+    pub fn list_jobs(&self) -> Result<Vec<JobConfig>, EngineError> {
+        Ok(self.config_store.load()?.jobs)
     }
 
     pub fn get_preferences(&self) -> Result<AppPreferences, EngineError> {
@@ -50,6 +64,23 @@ impl SynveroService {
     }
 
     pub fn list_job_overviews(&self) -> Result<Vec<JobOverview>, EngineError> {
+        self.list_job_overviews_with_runtime(|job| RuntimeJobSnapshot {
+            job_id: job.id.clone(),
+            phase: match job.trigger {
+                TriggerConfig::Manual => RuntimeJobPhase::ManualOnly,
+                _ => RuntimeJobPhase::Watching,
+            },
+            last_event_ms: None,
+        })
+    }
+
+    pub fn list_job_overviews_with_runtime<F>(
+        &self,
+        runtime_lookup: F,
+    ) -> Result<Vec<JobOverview>, EngineError>
+    where
+        F: Fn(&JobConfig) -> RuntimeJobSnapshot,
+    {
         let cfg = self.config_store.load()?;
         let mut overviews = Vec::with_capacity(cfg.jobs.len());
 
@@ -65,11 +96,13 @@ impl SynveroService {
                 job.target.require_marker,
             );
             let last_run = self.db.last_run_for_job(&job.id)?;
+            let runtime = runtime_lookup(&job);
             overviews.push(JobOverview {
                 job,
                 source_probe,
                 target_probe,
                 last_run,
+                runtime,
             });
         }
 
@@ -214,6 +247,7 @@ mod tests {
                 deletion_guard: DeletionGuardConfig::default(),
                 deletion_policy: DeletionPolicy::default(),
                 transfer: TransferConfig::default(),
+                trigger: TriggerConfig::default(),
                 timestamp_tolerance_secs: 2,
                 enabled: true,
             })

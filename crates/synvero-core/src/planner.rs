@@ -180,6 +180,7 @@ mod tests {
             deletion_guard: DeletionGuardConfig::default(),
             deletion_policy: crate::model::DeletionPolicy::default(),
             transfer: crate::model::TransferConfig::default(),
+            trigger: crate::model::TriggerConfig::default(),
             timestamp_tolerance_secs: 2,
             enabled: true,
         }
