@@ -124,6 +124,8 @@ pub fn run() {
             commands::set_runtime_paused,
             commands::get_diagnostics,
             commands::test_ntfy,
+            commands::list_conflicts,
+            commands::resolve_conflict,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Synvero");

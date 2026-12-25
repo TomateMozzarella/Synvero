@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use synvero_core::{
-    AppInfo, AppPreferences, DiagnosticsSummary, ExecutionResult, JobConfig, JobOverview,
-    RunRecord, SyncPlan,
+    AppInfo, AppPreferences, ConflictRecord, ConflictResolution, DiagnosticsSummary,
+    ExecutionResult, JobConfig, JobOverview, RunRecord, SyncPlan,
 };
 use synvero_engine::notify_ntfy::send_ntfy_async;
 use synvero_engine::{RuntimeManager, SynveroService};
@@ -163,4 +163,31 @@ pub fn test_ntfy(state: State<'_, AppState>) -> Result<(), String> {
         false,
     );
     Ok(())
+}
+
+#[tauri::command]
+pub fn list_conflicts(
+    state: State<'_, AppState>,
+    job_id: Option<String>,
+) -> Result<Vec<ConflictRecord>, String> {
+    state
+        .service
+        .list_conflicts(job_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn resolve_conflict(
+    state: State<'_, AppState>,
+    conflict_id: String,
+    resolution: ConflictResolution,
+) -> Result<(), String> {
+    let service = Arc::clone(&state.service);
+    tokio::task::spawn_blocking(move || {
+        service
+            .resolve_conflict(&conflict_id, resolution)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("task join error: {e}"))?
 }

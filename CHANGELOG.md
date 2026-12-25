@@ -2,6 +2,14 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.4.0] - 2026-12-25
+
+### Added
+- **Two-Way Sync (3-Way Merge):** Full bidirectional synchronization using the SQLite baseline (`SyncMode::TwoWay`) to accurately propagate edits and deletions in both directions while detecting simultaneous changes and delete-vs-modify conflicts.
+- **Configurable Conflict Policies:** Choose per job between `Manual` (Conflict Center), `KeepNewest`, `KeepSource`, `KeepTarget`, or `KeepBoth` (`.conflict-<timestamp>` copy preserved on both sides).
+- **Conflict Center UI:** Dedicated `Conflicts` view with live sidebar badge count, source vs. target size/timestamp comparison, and one-click *Keep Source*, *Keep Target*, and *Keep Both* resolution actions.
+- **SQLite `conflicts` Table:** Persistent tracking of unresolved conflicts per job with automatic cleanup on resolution or job deletion.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added

@@ -12,6 +12,8 @@ pub enum SyncMode {
     AddOnly,
     /// Copy missing or modified files from target back to source.
     Restore,
+    /// 3-way bidirectional sync using the SQLite baseline to propagate changes and deletions safely.
+    TwoWay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
@@ -136,6 +138,22 @@ pub enum TriggerConfig {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictPolicy {
+    /// Record conflicts in the Conflict Center for explicit user resolution.
+    #[default]
+    Manual,
+    /// Automatically keep whichever side was modified more recently.
+    KeepNewest,
+    /// Always prefer the source version.
+    KeepSource,
+    /// Always prefer the target version.
+    KeepTarget,
+    /// Preserve both versions by saving the target copy with a conflict suffix.
+    KeepBoth,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct JobConfig {
     pub id: String,
@@ -155,6 +173,8 @@ pub struct JobConfig {
     pub transfer: TransferConfig,
     #[serde(default)]
     pub trigger: TriggerConfig,
+    #[serde(default)]
+    pub conflict_policy: ConflictPolicy,
     /// Timestamp comparison tolerance in seconds (default 2s for FAT32/exFAT/SMB).
     #[serde(default = "default_timestamp_tolerance_secs")]
     pub timestamp_tolerance_secs: u32,
@@ -217,6 +237,45 @@ pub enum ActionKind {
     DeleteFromTarget,
     CopyToSource,
     UpdateSource,
+    DeleteFromSource,
+    KeepBoth,
+    Conflict,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictKind {
+    BothModified,
+    BothCreatedDifferent,
+    ModifiedOnSourceDeletedOnTarget,
+    DeletedOnSourceModifiedOnTarget,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictResolution {
+    KeepSource,
+    KeepTarget,
+    KeepBoth,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ConflictRecord {
+    pub id: String,
+    pub job_id: String,
+    pub job_name: String,
+    pub relative_path: String,
+    pub kind: ConflictKind,
+    #[ts(type = "number | null")]
+    pub source_size: Option<u64>,
+    #[ts(type = "number | null")]
+    pub source_modified_ms: Option<i64>,
+    #[ts(type = "number | null")]
+    pub target_size: Option<u64>,
+    #[ts(type = "number | null")]
+    pub target_modified_ms: Option<i64>,
+    #[ts(type = "number")]
+    pub detected_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -227,6 +286,11 @@ pub struct PlanItem {
     pub source_size: Option<u64>,
     #[ts(type = "number | null")]
     pub target_size: Option<u64>,
+    #[ts(type = "number | null")]
+    pub source_modified_ms: Option<i64>,
+    #[ts(type = "number | null")]
+    pub target_modified_ms: Option<i64>,
+    pub conflict_kind: Option<ConflictKind>,
     pub reason: String,
 }
 
@@ -236,6 +300,7 @@ pub struct PlanSummary {
     pub files_to_copy: u32,
     pub files_to_update: u32,
     pub files_to_delete: u32,
+    pub conflicts_detected: u32,
     #[ts(type = "number")]
     pub bytes_to_transfer: u64,
     pub unchanged_files: u32,
@@ -428,4 +493,5 @@ pub struct JobOverview {
     pub target_probe: ProbeStatus,
     pub last_run: Option<RunRecord>,
     pub runtime: RuntimeJobSnapshot,
+    pub open_conflicts: u32,
 }

@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
-use synvero_core::{BaselineEntry, RunRecord, RunStatus, SyncMode};
+use synvero_core::{BaselineEntry, ConflictKind, ConflictRecord, RunRecord, RunStatus, SyncMode};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -76,6 +76,20 @@ impl StateDb {
 
             CREATE INDEX IF NOT EXISTS idx_run_history_job_started
                 ON run_history (job_id, started_at_ms DESC);
+
+            CREATE TABLE IF NOT EXISTS conflicts (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                job_name TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                source_size INTEGER,
+                source_modified_ms INTEGER,
+                target_size INTEGER,
+                target_modified_ms INTEGER,
+                detected_at_ms INTEGER NOT NULL,
+                UNIQUE (job_id, relative_path)
+            );
             "#,
         )?;
         Ok(())
@@ -144,7 +158,94 @@ impl StateDb {
     pub fn clear_job_baseline(&self, job_id: &str) -> Result<(), DbError> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM baseline_entries WHERE job_id = ?1", [job_id])?;
+        conn.execute("DELETE FROM conflicts WHERE job_id = ?1", [job_id])?;
         Ok(())
+    }
+
+    pub fn upsert_conflict(&self, conflict: &ConflictRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO conflicts (
+                id, job_id, job_name, relative_path, kind,
+                source_size, source_modified_ms, target_size, target_modified_ms, detected_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(job_id, relative_path) DO UPDATE SET
+               job_name = excluded.job_name,
+               kind = excluded.kind,
+               source_size = excluded.source_size,
+               source_modified_ms = excluded.source_modified_ms,
+               target_size = excluded.target_size,
+               target_modified_ms = excluded.target_modified_ms,
+               detected_at_ms = excluded.detected_at_ms",
+            params![
+                conflict.id,
+                conflict.job_id,
+                conflict.job_name,
+                conflict.relative_path,
+                conflict_kind_to_str(conflict.kind),
+                conflict.source_size.map(|v| v as i64),
+                conflict.source_modified_ms,
+                conflict.target_size.map(|v| v as i64),
+                conflict.target_modified_ms,
+                conflict.detected_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_conflicts(&self, job_id: Option<&str>) -> Result<Vec<ConflictRecord>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let mut out = Vec::new();
+        if let Some(jid) = job_id {
+            let mut stmt = conn.prepare(
+                "SELECT id, job_id, job_name, relative_path, kind,
+                        source_size, source_modified_ms, target_size, target_modified_ms, detected_at_ms
+                 FROM conflicts WHERE job_id = ?1 ORDER BY detected_at_ms DESC",
+            )?;
+            let rows = stmt.query_map([jid], map_conflict_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, job_id, job_name, relative_path, kind,
+                        source_size, source_modified_ms, target_size, target_modified_ms, detected_at_ms
+                 FROM conflicts ORDER BY detected_at_ms DESC",
+            )?;
+            let rows = stmt.query_map([], map_conflict_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_conflict(&self, conflict_id: &str) -> Result<Option<ConflictRecord>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, job_id, job_name, relative_path, kind,
+                    source_size, source_modified_ms, target_size, target_modified_ms, detected_at_ms
+             FROM conflicts WHERE id = ?1",
+        )?;
+        stmt.query_row([conflict_id], map_conflict_row)
+            .optional()
+            .map_err(DbError::from)
+    }
+
+    pub fn delete_conflict(&self, conflict_id: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM conflicts WHERE id = ?1", [conflict_id])?;
+        Ok(())
+    }
+
+    pub fn count_conflicts_for_job(&self, job_id: &str) -> Result<u32, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM conflicts WHERE job_id = ?1",
+            [job_id],
+            |row| row.get(0),
+        )?;
+        Ok(count as u32)
     }
 
     pub fn record_run(&self, record: &RunRecord) -> Result<(), DbError> {
@@ -207,8 +308,26 @@ impl StateDb {
                     files_copied, files_updated, files_deleted, bytes_transferred, error_count, message
              FROM run_history WHERE job_id = ?1 ORDER BY started_at_ms DESC LIMIT 1",
         )?;
-        stmt.query_row([job_id], map_run_row).optional().map_err(DbError::from)
+        stmt.query_row([job_id], map_run_row)
+            .optional()
+            .map_err(DbError::from)
     }
+}
+
+fn map_conflict_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConflictRecord> {
+    let kind_str: String = row.get(4)?;
+    Ok(ConflictRecord {
+        id: row.get(0)?,
+        job_id: row.get(1)?,
+        job_name: row.get(2)?,
+        relative_path: row.get(3)?,
+        kind: str_to_conflict_kind(&kind_str),
+        source_size: row.get::<_, Option<i64>>(5)?.map(|v| v as u64),
+        source_modified_ms: row.get(6)?,
+        target_size: row.get::<_, Option<i64>>(7)?.map(|v| v as u64),
+        target_modified_ms: row.get(8)?,
+        detected_at_ms: row.get(9)?,
+    })
 }
 
 fn map_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
@@ -231,12 +350,31 @@ fn map_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
     })
 }
 
+fn conflict_kind_to_str(kind: ConflictKind) -> &'static str {
+    match kind {
+        ConflictKind::BothModified => "both_modified",
+        ConflictKind::BothCreatedDifferent => "both_created_different",
+        ConflictKind::ModifiedOnSourceDeletedOnTarget => "modified_on_source_deleted_on_target",
+        ConflictKind::DeletedOnSourceModifiedOnTarget => "deleted_on_source_modified_on_target",
+    }
+}
+
+fn str_to_conflict_kind(s: &str) -> ConflictKind {
+    match s {
+        "both_created_different" => ConflictKind::BothCreatedDifferent,
+        "modified_on_source_deleted_on_target" => ConflictKind::ModifiedOnSourceDeletedOnTarget,
+        "deleted_on_source_modified_on_target" => ConflictKind::DeletedOnSourceModifiedOnTarget,
+        _ => ConflictKind::BothModified,
+    }
+}
+
 fn mode_to_str(mode: SyncMode) -> &'static str {
     match mode {
         SyncMode::Update => "update",
         SyncMode::Mirror => "mirror",
         SyncMode::AddOnly => "add_only",
         SyncMode::Restore => "restore",
+        SyncMode::TwoWay => "two_way",
     }
 }
 
@@ -245,6 +383,7 @@ fn str_to_mode(s: &str) -> SyncMode {
         "mirror" => SyncMode::Mirror,
         "add_only" => SyncMode::AddOnly,
         "restore" => SyncMode::Restore,
+        "two_way" => SyncMode::TwoWay,
         _ => SyncMode::Update,
     }
 }
@@ -274,7 +413,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stores_baseline_and_run_history() {
+    fn stores_baseline_conflicts_and_run_history() {
         let db = StateDb::open_in_memory().unwrap();
         db.upsert_baseline_entry(
             "job-1",
@@ -292,11 +431,29 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded["a.txt"].size, 42);
 
+        db.upsert_conflict(&ConflictRecord {
+            id: "c-1".into(),
+            job_id: "job-1".into(),
+            job_name: "Docs".into(),
+            relative_path: "a.txt".into(),
+            kind: ConflictKind::BothModified,
+            source_size: Some(42),
+            source_modified_ms: Some(1500),
+            target_size: Some(50),
+            target_modified_ms: Some(1800),
+            detected_at_ms: 2000,
+        })
+        .unwrap();
+        assert_eq!(db.count_conflicts_for_job("job-1").unwrap(), 1);
+        assert_eq!(db.list_conflicts(Some("job-1")).unwrap().len(), 1);
+        db.delete_conflict("c-1").unwrap();
+        assert_eq!(db.count_conflicts_for_job("job-1").unwrap(), 0);
+
         let run = RunRecord {
             id: "run-1".into(),
             job_id: "job-1".into(),
             job_name: "Docs".into(),
-            mode: SyncMode::Update,
+            mode: SyncMode::TwoWay,
             started_at_ms: 1000,
             finished_at_ms: 1500,
             status: RunStatus::Succeeded,

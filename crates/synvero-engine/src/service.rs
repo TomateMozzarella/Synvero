@@ -97,16 +97,188 @@ impl SynveroService {
             );
             let last_run = self.db.last_run_for_job(&job.id)?;
             let runtime = runtime_lookup(&job);
+            let open_conflicts = self.db.count_conflicts_for_job(&job.id)?;
             overviews.push(JobOverview {
                 job,
                 source_probe,
                 target_probe,
                 last_run,
                 runtime,
+                open_conflicts,
             });
         }
 
         Ok(overviews)
+    }
+
+    pub fn list_conflicts(
+        &self,
+        job_id: Option<&str>,
+    ) -> Result<Vec<synvero_core::ConflictRecord>, EngineError> {
+        Ok(self.db.list_conflicts(job_id)?)
+    }
+
+    pub fn resolve_conflict(
+        &self,
+        conflict_id: &str,
+        resolution: synvero_core::ConflictResolution,
+    ) -> Result<(), EngineError> {
+        let conflict = self
+            .db
+            .get_conflict(conflict_id)?
+            .ok_or_else(|| EngineError::ConflictNotFound(conflict_id.to_string()))?;
+        let job = self.find_job(&conflict.job_id)?;
+
+        let source_ep = LocalEndpoint::new(&job.source.path);
+        let target_ep = LocalEndpoint::new(&job.target.path);
+
+        if !source_ep
+            .probe(
+                job.source.expected_marker_id.as_deref(),
+                job.source.require_marker,
+            )
+            .is_ready()
+        {
+            return Err(EngineError::EndpointUnavailable {
+                side: "source",
+                reason: "Source endpoint is unavailable".into(),
+            });
+        }
+        if !target_ep
+            .probe(
+                job.target.expected_marker_id.as_deref(),
+                job.target.require_marker,
+            )
+            .is_ready()
+        {
+            return Err(EngineError::EndpointUnavailable {
+                side: "target",
+                reason: "Target endpoint is unavailable".into(),
+            });
+        }
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let rel = &conflict.relative_path;
+
+        match resolution {
+            synvero_core::ConflictResolution::KeepSource => {
+                if conflict.source_size.is_some() {
+                    target_ep.archive_before_overwrite(rel, &job.deletion_policy)?;
+                    let (bytes, modified_ms) =
+                        crate::executor::copy_between(&source_ep, &target_ep, rel, None)?;
+                    self.db.upsert_baseline_entry(
+                        &job.id,
+                        &synvero_core::BaselineEntry {
+                            relative_path: rel.clone(),
+                            size: bytes,
+                            modified_ms,
+                            hash: None,
+                            synced_at_ms: now_ms,
+                        },
+                    )?;
+                } else {
+                    target_ep.delete_with_policy(rel, &job.deletion_policy)?;
+                    self.db.delete_baseline_entry(&job.id, rel)?;
+                }
+            }
+            synvero_core::ConflictResolution::KeepTarget => {
+                if conflict.target_size.is_some() {
+                    source_ep.archive_before_overwrite(rel, &job.deletion_policy)?;
+                    let (bytes, modified_ms) =
+                        crate::executor::copy_between(&target_ep, &source_ep, rel, None)?;
+                    self.db.upsert_baseline_entry(
+                        &job.id,
+                        &synvero_core::BaselineEntry {
+                            relative_path: rel.clone(),
+                            size: bytes,
+                            modified_ms,
+                            hash: None,
+                            synced_at_ms: now_ms,
+                        },
+                    )?;
+                } else {
+                    source_ep.delete_with_policy(rel, &job.deletion_policy)?;
+                    self.db.delete_baseline_entry(&job.id, rel)?;
+                }
+            }
+            synvero_core::ConflictResolution::KeepBoth => {
+                match (conflict.source_size.is_some(), conflict.target_size.is_some()) {
+                    (true, true) => {
+                        let copy_path = crate::executor::conflict_copy_path(rel);
+                        let (t_bytes, t_mtime) = crate::executor::copy_between_to_path(
+                            &target_ep,
+                            &source_ep,
+                            rel,
+                            &copy_path,
+                            None,
+                        )?;
+                        let _ = crate::executor::copy_between_to_path(
+                            &target_ep,
+                            &target_ep,
+                            rel,
+                            &copy_path,
+                            None,
+                        )?;
+                        let (s_bytes, s_mtime) =
+                            crate::executor::copy_between(&source_ep, &target_ep, rel, None)?;
+                        self.db.upsert_baseline_entry(
+                            &job.id,
+                            &synvero_core::BaselineEntry {
+                                relative_path: rel.clone(),
+                                size: s_bytes,
+                                modified_ms: s_mtime,
+                                hash: None,
+                                synced_at_ms: now_ms,
+                            },
+                        )?;
+                        self.db.upsert_baseline_entry(
+                            &job.id,
+                            &synvero_core::BaselineEntry {
+                                relative_path: copy_path,
+                                size: t_bytes,
+                                modified_ms: t_mtime,
+                                hash: None,
+                                synced_at_ms: now_ms,
+                            },
+                        )?;
+                    }
+                    (true, false) => {
+                        let (bytes, modified_ms) =
+                            crate::executor::copy_between(&source_ep, &target_ep, rel, None)?;
+                        self.db.upsert_baseline_entry(
+                            &job.id,
+                            &synvero_core::BaselineEntry {
+                                relative_path: rel.clone(),
+                                size: bytes,
+                                modified_ms,
+                                hash: None,
+                                synced_at_ms: now_ms,
+                            },
+                        )?;
+                    }
+                    (false, true) => {
+                        let (bytes, modified_ms) =
+                            crate::executor::copy_between(&target_ep, &source_ep, rel, None)?;
+                        self.db.upsert_baseline_entry(
+                            &job.id,
+                            &synvero_core::BaselineEntry {
+                                relative_path: rel.clone(),
+                                size: bytes,
+                                modified_ms,
+                                hash: None,
+                                synced_at_ms: now_ms,
+                            },
+                        )?;
+                    }
+                    (false, false) => {
+                        self.db.delete_baseline_entry(&job.id, rel)?;
+                    }
+                }
+            }
+        }
+
+        self.db.delete_conflict(conflict_id)?;
+        Ok(())
     }
 
     pub fn upsert_job(&self, mut job: JobConfig) -> Result<JobConfig, EngineError> {
@@ -205,8 +377,8 @@ mod tests {
     use super::*;
     use std::fs;
     use synvero_core::{
-        CompareMethod, DeletionGuardConfig, DeletionPolicy, EndpointConfig, FilterConfig, SyncMode,
-        TransferConfig,
+        CompareMethod, ConflictPolicy, ConflictResolution, DeletionGuardConfig, DeletionPolicy,
+        EndpointConfig, FilterConfig, SyncMode, TransferConfig,
     };
     use tempfile::tempdir;
 
@@ -248,6 +420,7 @@ mod tests {
                 deletion_policy: DeletionPolicy::default(),
                 transfer: TransferConfig::default(),
                 trigger: TriggerConfig::default(),
+                conflict_policy: ConflictPolicy::Manual,
                 timestamp_tolerance_secs: 2,
                 enabled: true,
             })
@@ -260,13 +433,69 @@ mod tests {
         assert_eq!(result.run.files_copied, 1);
         assert_eq!(fs::read(dst_dir.join("notes.txt")).unwrap(), b"v1");
 
-        // Export & re-import config roundtrip
         let exported = svc.export_config_toml().unwrap();
         assert_eq!(svc.import_config_toml(&exported).unwrap(), 1);
 
-        // Second preview should find 0 changes.
         let plan_after = svc.preview_job(&job.id).unwrap();
         assert_eq!(plan_after.summary.total_actions, 0);
         assert_eq!(plan_after.summary.unchanged_files, 1);
+    }
+
+    #[test]
+    fn two_way_detects_and_resolves_conflict_with_keep_both() {
+        let root = tempdir().unwrap();
+        let data_dir = root.path().join("data");
+        let src_dir = root.path().join("src");
+        let dst_dir = root.path().join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+
+        // Both sides have different versions of the same file with no baseline yet.
+        fs::write(src_dir.join("shared.txt"), b"from-source").unwrap();
+        fs::write(dst_dir.join("shared.txt"), b"from-target-longer").unwrap();
+
+        let paths = AppPaths::from_portable_root(&data_dir, true).unwrap();
+        let svc = SynveroService::from_paths(paths).unwrap();
+        let job = svc
+            .upsert_job(JobConfig {
+                id: String::new(),
+                name: "TwoWay".into(),
+                source: EndpointConfig {
+                    path: src_dir.display().to_string(),
+                    expected_marker_id: None,
+                    require_marker: false,
+                },
+                target: EndpointConfig {
+                    path: dst_dir.display().to_string(),
+                    expected_marker_id: None,
+                    require_marker: false,
+                },
+                mode: SyncMode::TwoWay,
+                compare_method: CompareMethod::SizeAndTime,
+                filters: FilterConfig::default(),
+                deletion_guard: DeletionGuardConfig::default(),
+                deletion_policy: DeletionPolicy::default(),
+                transfer: TransferConfig::default(),
+                trigger: TriggerConfig::default(),
+                conflict_policy: ConflictPolicy::Manual,
+                timestamp_tolerance_secs: 2,
+                enabled: true,
+            })
+            .unwrap();
+
+        svc.execute_job(&job.id, false).unwrap();
+        let conflicts = svc.list_conflicts(Some(&job.id)).unwrap();
+        assert_eq!(conflicts.len(), 1);
+
+        svc.resolve_conflict(&conflicts[0].id, ConflictResolution::KeepBoth)
+            .unwrap();
+        assert!(svc.list_conflicts(Some(&job.id)).unwrap().is_empty());
+        assert_eq!(fs::read(src_dir.join("shared.txt")).unwrap(), b"from-source");
+        assert_eq!(fs::read(dst_dir.join("shared.txt")).unwrap(), b"from-source");
+        // Conflict copy should exist in both directories
+        let src_files: Vec<_> = fs::read_dir(&src_dir).unwrap().flatten().collect();
+        let dst_files: Vec<_> = fs::read_dir(&dst_dir).unwrap().flatten().collect();
+        assert_eq!(src_files.len(), 2);
+        assert_eq!(dst_files.len(), 2);
     }
 }

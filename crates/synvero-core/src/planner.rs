@@ -1,23 +1,20 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::Utc;
 
 use crate::model::{
-    ActionKind, BaselineEntry, CompareMethod, FileEntry, JobConfig, PlanItem, PlanSummary,
-    SyncMode, SyncPlan,
+    ActionKind, BaselineEntry, CompareMethod, ConflictKind, ConflictPolicy, FileEntry, JobConfig,
+    PlanItem, PlanSummary, SyncMode, SyncPlan,
 };
 use crate::safety::evaluate_safety;
 
-/// Pure, I/O-free sync planner.
-///
-/// Accepts source snapshot, target snapshot, and the last known SQLite baseline.
-/// Baseline is included from v0.1 so future two-way sync and rename detection extend
-/// this function without changing the pipeline contract.
+/// Pure, I/O-free sync planner supporting one-way modes (`Update`, `Mirror`, `AddOnly`,
+/// `Restore`) and full 3-way bidirectional sync (`TwoWay`) using the SQLite baseline.
 pub fn build_plan(
     job: &JobConfig,
     source: &BTreeMap<String, FileEntry>,
     target: &BTreeMap<String, FileEntry>,
-    _baseline: &BTreeMap<String, BaselineEntry>,
+    baseline: &BTreeMap<String, BaselineEntry>,
 ) -> SyncPlan {
     let mut items = Vec::new();
     let mut summary = PlanSummary::default();
@@ -30,13 +27,14 @@ pub fn build_plan(
                     None => {
                         summary.files_to_copy += 1;
                         summary.bytes_to_transfer += src.size;
-                        items.push(PlanItem {
-                            relative_path: rel_path.clone(),
-                            action: ActionKind::CopyToTarget,
-                            source_size: Some(src.size),
-                            target_size: None,
-                            reason: "New file on source".to_string(),
-                        });
+                        items.push(make_item(
+                            rel_path,
+                            ActionKind::CopyToTarget,
+                            Some(src),
+                            None,
+                            None,
+                            "New file on source",
+                        ));
                     }
                     Some(dst) => {
                         if job.mode == SyncMode::AddOnly {
@@ -49,13 +47,14 @@ pub fn build_plan(
                         {
                             summary.files_to_update += 1;
                             summary.bytes_to_transfer += src.size;
-                            items.push(PlanItem {
-                                relative_path: rel_path.clone(),
-                                action: ActionKind::UpdateTarget,
-                                source_size: Some(src.size),
-                                target_size: Some(dst.size),
+                            items.push(make_item(
+                                rel_path,
+                                ActionKind::UpdateTarget,
+                                Some(src),
+                                Some(dst),
+                                None,
                                 reason,
-                            });
+                            ));
                         } else {
                             summary.unchanged_files += 1;
                         }
@@ -67,13 +66,14 @@ pub fn build_plan(
                 for (rel_path, dst) in target {
                     if !source.contains_key(rel_path) {
                         summary.files_to_delete += 1;
-                        items.push(PlanItem {
-                            relative_path: rel_path.clone(),
-                            action: ActionKind::DeleteFromTarget,
-                            source_size: None,
-                            target_size: Some(dst.size),
-                            reason: "Missing on source (mirror delete)".to_string(),
-                        });
+                        items.push(make_item(
+                            rel_path,
+                            ActionKind::DeleteFromTarget,
+                            None,
+                            Some(dst),
+                            None,
+                            "Missing on source (mirror delete)",
+                        ));
                     }
                 }
             }
@@ -84,13 +84,14 @@ pub fn build_plan(
                     None => {
                         summary.files_to_copy += 1;
                         summary.bytes_to_transfer += dst.size;
-                        items.push(PlanItem {
-                            relative_path: rel_path.clone(),
-                            action: ActionKind::CopyToSource,
-                            source_size: None,
-                            target_size: Some(dst.size),
-                            reason: "Missing on source (restore from target)".to_string(),
-                        });
+                        items.push(make_item(
+                            rel_path,
+                            ActionKind::CopyToSource,
+                            None,
+                            Some(dst),
+                            None,
+                            "Missing on source (restore from target)",
+                        ));
                     }
                     Some(src) => {
                         if let Some(reason) =
@@ -98,13 +99,14 @@ pub fn build_plan(
                         {
                             summary.files_to_update += 1;
                             summary.bytes_to_transfer += dst.size;
-                            items.push(PlanItem {
-                                relative_path: rel_path.clone(),
-                                action: ActionKind::UpdateSource,
-                                source_size: Some(src.size),
-                                target_size: Some(dst.size),
-                                reason: format!("Restore overwrite: {reason}"),
-                            });
+                            items.push(make_item(
+                                rel_path,
+                                ActionKind::UpdateSource,
+                                Some(src),
+                                Some(dst),
+                                None,
+                                format!("Restore overwrite: {reason}"),
+                            ));
                         } else {
                             summary.unchanged_files += 1;
                         }
@@ -112,10 +114,29 @@ pub fn build_plan(
                 }
             }
         }
+        SyncMode::TwoWay => {
+            plan_two_way(
+                job,
+                source,
+                target,
+                baseline,
+                tolerance_ms,
+                &mut items,
+                &mut summary,
+            );
+        }
     }
 
     summary.total_actions = items.len() as u32;
-    let safety = evaluate_safety(&job.deletion_guard, summary.files_to_delete, target.len());
+    let total_reference_files = match job.mode {
+        SyncMode::TwoWay => source.len().max(target.len()),
+        _ => target.len(),
+    };
+    let safety = evaluate_safety(
+        &job.deletion_guard,
+        summary.files_to_delete,
+        total_reference_files,
+    );
 
     SyncPlan {
         job_id: job.id.clone(),
@@ -125,6 +146,386 @@ pub fn build_plan(
         summary,
         safety,
     }
+}
+
+fn plan_two_way(
+    job: &JobConfig,
+    source: &BTreeMap<String, FileEntry>,
+    target: &BTreeMap<String, FileEntry>,
+    baseline: &BTreeMap<String, BaselineEntry>,
+    tolerance_ms: i64,
+    items: &mut Vec<PlanItem>,
+    summary: &mut PlanSummary,
+) {
+    let mut all_paths = BTreeSet::new();
+    all_paths.extend(source.keys().cloned());
+    all_paths.extend(target.keys().cloned());
+    all_paths.extend(baseline.keys().cloned());
+
+    for rel_path in all_paths {
+        let src = source.get(&rel_path);
+        let dst = target.get(&rel_path);
+        let base = baseline.get(&rel_path);
+
+        match (src, dst, base) {
+            (Some(s), Some(d), _) => {
+                if files_differ(s, d, job.compare_method, tolerance_ms).is_none() {
+                    summary.unchanged_files += 1;
+                    continue;
+                }
+
+                if let Some(b) = base {
+                    let s_changed = changed_from_baseline(s, b, job.compare_method, tolerance_ms);
+                    let d_changed = changed_from_baseline(d, b, job.compare_method, tolerance_ms);
+
+                    if s_changed && !d_changed {
+                        summary.files_to_update += 1;
+                        summary.bytes_to_transfer += s.size;
+                        items.push(make_item(
+                            &rel_path,
+                            ActionKind::UpdateTarget,
+                            Some(s),
+                            Some(d),
+                            None,
+                            "Modified on source since last sync",
+                        ));
+                    } else if !s_changed && d_changed {
+                        summary.files_to_update += 1;
+                        summary.bytes_to_transfer += d.size;
+                        items.push(make_item(
+                            &rel_path,
+                            ActionKind::UpdateSource,
+                            Some(s),
+                            Some(d),
+                            None,
+                            "Modified on target since last sync",
+                        ));
+                    } else {
+                        emit_conflict(
+                            job.conflict_policy,
+                            &rel_path,
+                            ConflictKind::BothModified,
+                            Some(s),
+                            Some(d),
+                            items,
+                            summary,
+                        );
+                    }
+                } else {
+                    emit_conflict(
+                        job.conflict_policy,
+                        &rel_path,
+                        ConflictKind::BothCreatedDifferent,
+                        Some(s),
+                        Some(d),
+                        items,
+                        summary,
+                    );
+                }
+            }
+            (Some(s), None, None) => {
+                summary.files_to_copy += 1;
+                summary.bytes_to_transfer += s.size;
+                items.push(make_item(
+                    &rel_path,
+                    ActionKind::CopyToTarget,
+                    Some(s),
+                    None,
+                    None,
+                    "New file on source",
+                ));
+            }
+            (Some(s), None, Some(b)) => {
+                if !changed_from_baseline(s, b, job.compare_method, tolerance_ms) {
+                    summary.files_to_delete += 1;
+                    items.push(make_item(
+                        &rel_path,
+                        ActionKind::DeleteFromSource,
+                        Some(s),
+                        None,
+                        None,
+                        "Deleted on target since last sync",
+                    ));
+                } else {
+                    emit_conflict(
+                        job.conflict_policy,
+                        &rel_path,
+                        ConflictKind::ModifiedOnSourceDeletedOnTarget,
+                        Some(s),
+                        None,
+                        items,
+                        summary,
+                    );
+                }
+            }
+            (None, Some(d), None) => {
+                summary.files_to_copy += 1;
+                summary.bytes_to_transfer += d.size;
+                items.push(make_item(
+                    &rel_path,
+                    ActionKind::CopyToSource,
+                    None,
+                    Some(d),
+                    None,
+                    "New file on target",
+                ));
+            }
+            (None, Some(d), Some(b)) => {
+                if !changed_from_baseline(d, b, job.compare_method, tolerance_ms) {
+                    summary.files_to_delete += 1;
+                    items.push(make_item(
+                        &rel_path,
+                        ActionKind::DeleteFromTarget,
+                        None,
+                        Some(d),
+                        None,
+                        "Deleted on source since last sync",
+                    ));
+                } else {
+                    emit_conflict(
+                        job.conflict_policy,
+                        &rel_path,
+                        ConflictKind::DeletedOnSourceModifiedOnTarget,
+                        None,
+                        Some(d),
+                        items,
+                        summary,
+                    );
+                }
+            }
+            (None, None, Some(_)) | (None, None, None) => {
+                // Deleted on both sides; no file action required.
+            }
+        }
+    }
+}
+
+fn emit_conflict(
+    policy: ConflictPolicy,
+    rel_path: &str,
+    kind: ConflictKind,
+    src: Option<&FileEntry>,
+    dst: Option<&FileEntry>,
+    items: &mut Vec<PlanItem>,
+    summary: &mut PlanSummary,
+) {
+    match policy {
+        ConflictPolicy::Manual => {
+            summary.conflicts_detected += 1;
+            items.push(make_item(
+                rel_path,
+                ActionKind::Conflict,
+                src,
+                dst,
+                Some(kind),
+                format!("Conflict ({kind:?}): requires manual resolution"),
+            ));
+        }
+        ConflictPolicy::KeepSource => match (src, dst) {
+            (Some(s), Some(_)) => {
+                summary.files_to_update += 1;
+                summary.bytes_to_transfer += s.size;
+                items.push(make_item(
+                    rel_path,
+                    ActionKind::UpdateTarget,
+                    src,
+                    dst,
+                    Some(kind),
+                    "Conflict auto-resolved: keep source",
+                ));
+            }
+            (Some(s), None) => {
+                summary.files_to_copy += 1;
+                summary.bytes_to_transfer += s.size;
+                items.push(make_item(
+                    rel_path,
+                    ActionKind::CopyToTarget,
+                    src,
+                    None,
+                    Some(kind),
+                    "Conflict auto-resolved: keep source",
+                ));
+            }
+            (None, Some(_)) => {
+                summary.files_to_delete += 1;
+                items.push(make_item(
+                    rel_path,
+                    ActionKind::DeleteFromTarget,
+                    None,
+                    dst,
+                    Some(kind),
+                    "Conflict auto-resolved: keep source deletion",
+                ));
+            }
+            (None, None) => {}
+        },
+        ConflictPolicy::KeepTarget => match (src, dst) {
+            (Some(_), Some(d)) => {
+                summary.files_to_update += 1;
+                summary.bytes_to_transfer += d.size;
+                items.push(make_item(
+                    rel_path,
+                    ActionKind::UpdateSource,
+                    src,
+                    dst,
+                    Some(kind),
+                    "Conflict auto-resolved: keep target",
+                ));
+            }
+            (None, Some(d)) => {
+                summary.files_to_copy += 1;
+                summary.bytes_to_transfer += d.size;
+                items.push(make_item(
+                    rel_path,
+                    ActionKind::CopyToSource,
+                    None,
+                    dst,
+                    Some(kind),
+                    "Conflict auto-resolved: keep target",
+                ));
+            }
+            (Some(_), None) => {
+                summary.files_to_delete += 1;
+                items.push(make_item(
+                    rel_path,
+                    ActionKind::DeleteFromSource,
+                    src,
+                    None,
+                    Some(kind),
+                    "Conflict auto-resolved: keep target deletion",
+                ));
+            }
+            (None, None) => {}
+        },
+        ConflictPolicy::KeepNewest => match (src, dst) {
+            (Some(s), Some(d)) => {
+                if s.modified_ms >= d.modified_ms {
+                    summary.files_to_update += 1;
+                    summary.bytes_to_transfer += s.size;
+                    items.push(make_item(
+                        rel_path,
+                        ActionKind::UpdateTarget,
+                        src,
+                        dst,
+                        Some(kind),
+                        "Conflict auto-resolved: source is newer",
+                    ));
+                } else {
+                    summary.files_to_update += 1;
+                    summary.bytes_to_transfer += d.size;
+                    items.push(make_item(
+                        rel_path,
+                        ActionKind::UpdateSource,
+                        src,
+                        dst,
+                        Some(kind),
+                        "Conflict auto-resolved: target is newer",
+                    ));
+                }
+            }
+            (Some(s), None) => {
+                summary.files_to_copy += 1;
+                summary.bytes_to_transfer += s.size;
+                items.push(make_item(
+                    rel_path,
+                    ActionKind::CopyToTarget,
+                    src,
+                    None,
+                    Some(kind),
+                    "Conflict auto-resolved: keep modified source",
+                ));
+            }
+            (None, Some(d)) => {
+                summary.files_to_copy += 1;
+                summary.bytes_to_transfer += d.size;
+                items.push(make_item(
+                    rel_path,
+                    ActionKind::CopyToSource,
+                    None,
+                    dst,
+                    Some(kind),
+                    "Conflict auto-resolved: keep modified target",
+                ));
+            }
+            (None, None) => {}
+        },
+        ConflictPolicy::KeepBoth => match (src, dst) {
+            (Some(s), Some(d)) => {
+                summary.files_to_update += 1;
+                summary.bytes_to_transfer += s.size + d.size;
+                items.push(make_item(
+                    rel_path,
+                    ActionKind::KeepBoth,
+                    src,
+                    dst,
+                    Some(kind),
+                    "Conflict auto-resolved: keep both versions",
+                ));
+            }
+            (Some(s), None) => {
+                summary.files_to_copy += 1;
+                summary.bytes_to_transfer += s.size;
+                items.push(make_item(
+                    rel_path,
+                    ActionKind::CopyToTarget,
+                    src,
+                    None,
+                    Some(kind),
+                    "Conflict auto-resolved: preserve modified source",
+                ));
+            }
+            (None, Some(d)) => {
+                summary.files_to_copy += 1;
+                summary.bytes_to_transfer += d.size;
+                items.push(make_item(
+                    rel_path,
+                    ActionKind::CopyToSource,
+                    None,
+                    dst,
+                    Some(kind),
+                    "Conflict auto-resolved: preserve modified target",
+                ));
+            }
+            (None, None) => {}
+        },
+    }
+}
+
+fn make_item(
+    rel_path: &str,
+    action: ActionKind,
+    src: Option<&FileEntry>,
+    dst: Option<&FileEntry>,
+    conflict_kind: Option<ConflictKind>,
+    reason: impl Into<String>,
+) -> PlanItem {
+    PlanItem {
+        relative_path: rel_path.to_string(),
+        action,
+        source_size: src.map(|e| e.size),
+        target_size: dst.map(|e| e.size),
+        source_modified_ms: src.map(|e| e.modified_ms),
+        target_modified_ms: dst.map(|e| e.modified_ms),
+        conflict_kind,
+        reason: reason.into(),
+    }
+}
+
+fn changed_from_baseline(
+    entry: &FileEntry,
+    base: &BaselineEntry,
+    method: CompareMethod,
+    tolerance_ms: i64,
+) -> bool {
+    if entry.size != base.size {
+        return true;
+    }
+    if method == CompareMethod::ContentHash {
+        if let (Some(eh), Some(bh)) = (&entry.hash, &base.hash) {
+            return eh != bh;
+        }
+    }
+    (entry.modified_ms - base.modified_ms).abs() > tolerance_ms
 }
 
 fn files_differ(
@@ -158,7 +559,10 @@ fn compare_mtime(a_ms: i64, b_ms: i64, tolerance_ms: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{DeletionGuardConfig, EndpointConfig, FilterConfig};
+    use crate::model::{
+        DeletionGuardConfig, DeletionPolicy, EndpointConfig, FilterConfig, TransferConfig,
+        TriggerConfig,
+    };
 
     fn sample_job(mode: SyncMode) -> JobConfig {
         JobConfig {
@@ -178,9 +582,10 @@ mod tests {
             compare_method: CompareMethod::SizeAndTime,
             filters: FilterConfig::default(),
             deletion_guard: DeletionGuardConfig::default(),
-            deletion_policy: crate::model::DeletionPolicy::default(),
-            transfer: crate::model::TransferConfig::default(),
-            trigger: crate::model::TriggerConfig::default(),
+            deletion_policy: DeletionPolicy::default(),
+            transfer: TransferConfig::default(),
+            trigger: TriggerConfig::default(),
+            conflict_policy: ConflictPolicy::Manual,
             timestamp_tolerance_secs: 2,
             enabled: true,
         }
@@ -198,6 +603,19 @@ mod tests {
         )
     }
 
+    fn base_entry(path: &str, size: u64, modified_ms: i64) -> (String, BaselineEntry) {
+        (
+            path.to_string(),
+            BaselineEntry {
+                relative_path: path.to_string(),
+                size,
+                modified_ms,
+                hash: None,
+                synced_at_ms: modified_ms,
+            },
+        )
+    }
+
     #[test]
     fn update_mode_copies_and_updates_without_deleting() {
         let src = BTreeMap::from([
@@ -207,7 +625,7 @@ mod tests {
         ]);
         let dst = BTreeMap::from([
             entry("b.txt", 20, 10_000),
-            entry("same.txt", 30, 31_500), // within 2s tolerance
+            entry("same.txt", 30, 31_500),
             entry("extra.txt", 99, 10_000),
         ]);
 
@@ -252,5 +670,64 @@ mod tests {
         let plan = build_plan(&sample_job(SyncMode::Restore), &src, &dst, &BTreeMap::new());
         assert_eq!(plan.summary.files_to_copy, 1);
         assert_eq!(plan.items[0].action, ActionKind::CopyToSource);
+    }
+
+    #[test]
+    fn two_way_propagates_changes_deletions_and_detects_conflicts() {
+        let base = BTreeMap::from([
+            base_entry("edited_src.txt", 10, 10_000),
+            base_entry("edited_dst.txt", 10, 10_000),
+            base_entry("deleted_on_src.txt", 10, 10_000),
+            base_entry("deleted_on_dst.txt", 10, 10_000),
+            base_entry("both_edited.txt", 10, 10_000),
+            base_entry("del_src_mod_dst.txt", 10, 10_000),
+        ]);
+
+        let src = BTreeMap::from([
+            entry("edited_src.txt", 25, 20_000),
+            entry("edited_dst.txt", 10, 10_000),
+            entry("deleted_on_dst.txt", 10, 10_000),
+            entry("both_edited.txt", 30, 30_000),
+            entry("new_on_src.txt", 5, 40_000),
+        ]);
+
+        let dst = BTreeMap::from([
+            entry("edited_src.txt", 10, 10_000),
+            entry("edited_dst.txt", 40, 25_000),
+            entry("deleted_on_src.txt", 10, 10_000),
+            entry("both_edited.txt", 35, 35_000),
+            entry("del_src_mod_dst.txt", 99, 50_000),
+            entry("new_on_dst.txt", 7, 45_000),
+        ]);
+
+        let plan = build_plan(&sample_job(SyncMode::TwoWay), &src, &dst, &base);
+        let actions: BTreeMap<_, _> = plan
+            .items
+            .iter()
+            .map(|i| (i.relative_path.as_str(), i.action))
+            .collect();
+
+        assert_eq!(actions["edited_src.txt"], ActionKind::UpdateTarget);
+        assert_eq!(actions["edited_dst.txt"], ActionKind::UpdateSource);
+        assert_eq!(actions["deleted_on_src.txt"], ActionKind::DeleteFromTarget);
+        assert_eq!(actions["deleted_on_dst.txt"], ActionKind::DeleteFromSource);
+        assert_eq!(actions["new_on_src.txt"], ActionKind::CopyToTarget);
+        assert_eq!(actions["new_on_dst.txt"], ActionKind::CopyToSource);
+        assert_eq!(actions["both_edited.txt"], ActionKind::Conflict);
+        assert_eq!(actions["del_src_mod_dst.txt"], ActionKind::Conflict);
+        assert_eq!(plan.summary.conflicts_detected, 2);
+    }
+
+    #[test]
+    fn two_way_keep_newest_resolves_conflicts_automatically() {
+        let mut job = sample_job(SyncMode::TwoWay);
+        job.conflict_policy = ConflictPolicy::KeepNewest;
+        let base = BTreeMap::from([base_entry("doc.txt", 10, 10_000)]);
+        let src = BTreeMap::from([entry("doc.txt", 20, 20_000)]);
+        let dst = BTreeMap::from([entry("doc.txt", 30, 50_000)]);
+
+        let plan = build_plan(&job, &src, &dst, &base);
+        assert_eq!(plan.summary.conflicts_detected, 0);
+        assert_eq!(plan.items[0].action, ActionKind::UpdateSource);
     }
 }

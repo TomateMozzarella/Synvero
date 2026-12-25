@@ -22,8 +22,10 @@ const OVERSCAN = 8;
 function matchesFilter(action: ActionKind, filter: ActionFilter): boolean {
   if (filter === "all") return true;
   if (filter === "copy") return action === "copy_to_target" || action === "copy_to_source";
-  if (filter === "update") return action === "update_target" || action === "update_source";
-  return action === "delete_from_target";
+  if (filter === "update") {
+    return action === "update_target" || action === "update_source" || action === "keep_both";
+  }
+  return action === "delete_from_target" || action === "delete_from_source";
 }
 
 export function PreviewDrawer({
@@ -201,11 +203,13 @@ export function PreviewDrawer({
                       </div>
                       <span
                         className={`shrink-0 rounded-full px-2.5 py-0.5 font-medium ${
-                          item.action === "delete_from_target"
+                          item.action === "delete_from_target" || item.action === "delete_from_source"
                             ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
-                            : item.action === "copy_to_target" || item.action === "copy_to_source"
-                              ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                              : "bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                            : item.action === "conflict"
+                              ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                              : item.action === "copy_to_target" || item.action === "copy_to_source"
+                                ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                : "bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
                         }`}
                       >
                         {item.action}

@@ -16,7 +16,7 @@
 - Per-file locked-file retry with exponential backoff and granular partial-failure reporting
 - Validated TOML config import/export (CLI & Settings UI) and virtualized preview list with search & action filters
 
-## v0.3.0 — Real-Time Sync, NAS Reconnect, Autostart, Tray & Diagnostics (Current)
+## v0.3.0 — Real-Time Sync, NAS Reconnect, Autostart, Tray & Diagnostics (Done)
 - Background `RuntimeManager` with `notify` local file watcher, configurable debounce, and interval scheduling
 - Persistent job state machine (`Watching` ⇄ `WaitingForTarget` with `5s → 15s → 30s → 60s` backoff) + automatic catch-up sync after NAS/USB reconnect
 - Native System Tray with close-to-tray background operation and pause/resume controls
@@ -24,10 +24,10 @@
 - Daily rotating file logging (`tracing-appender`), panic crash reports (`logs/crash-*.log`), diagnostics viewer, and Homelab `ntfy` notifications
 - Main-only CI pipeline with automatic `CHANGELOG.md`-backed GitHub Releases on `[release]` commits
 
-## v0.4.0 — Two-Way Sync & Conflict Center
-- 3-way merge planner using the SQLite baseline
-- Rename/move detection and custom per-rule conflict resolution
-- Dedicated Conflict Center UI (keep left / keep right / keep both)
+## v0.4.0 — Two-Way Sync & Conflict Center (Current)
+- 3-way merge planner (`SyncMode::TwoWay`) using the SQLite baseline to propagate changes and deletions safely in both directions
+- Configurable per-job conflict policies (`Manual`, `KeepNewest`, `KeepSource`, `KeepTarget`, `KeepBoth`)
+- Persistent SQLite `conflicts` table and dedicated Conflict Center UI with one-click resolution (*Keep Source* / *Keep Target* / *Keep Both*)
 
 ## v0.5.0 – v1.0.0 — Scale, Linux & Remote Endpoints
 - Large directory benchmarks (500k–1M+ files) and incremental scanning optimizations

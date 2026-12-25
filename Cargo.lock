@@ -3322,7 +3322,7 @@ dependencies = [
 
 [[package]]
 name = "synvero-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "serde_json",
@@ -3332,7 +3332,7 @@ dependencies = [
 
 [[package]]
 name = "synvero-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "globset",
@@ -3344,7 +3344,7 @@ dependencies = [
 
 [[package]]
 name = "synvero-desktop"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "synvero-core",
@@ -3359,7 +3359,7 @@ dependencies = [
 
 [[package]]
 name = "synvero-engine"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "notify",
@@ -3376,7 +3376,7 @@ dependencies = [
 
 [[package]]
 name = "synvero-state"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "directories",
@@ -3395,7 +3395,7 @@ dependencies = [
 
 [[package]]
 name = "synvero-storage"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "chrono",
@@ -5088,7 +5088,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "synvero-core",
  "ts-rs",

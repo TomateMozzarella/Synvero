@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use chrono::Utc;
 use synvero_core::{
-    build_plan, ActionKind, BaselineEntry, CompareMethod, DeletionPolicy, ExecutionResult,
-    FilterError, JobConfig, PathFilter, PlanItem, ProbeStatus, RunErrorItem, RunRecord, RunStatus,
-    SafetyCheck, SyncPlan, TransferConfig,
+    build_plan, ActionKind, BaselineEntry, CompareMethod, ConflictKind, ConflictRecord,
+    DeletionPolicy, ExecutionResult, FilterError, JobConfig, PathFilter, PlanItem, ProbeStatus,
+    RunErrorItem, RunRecord, RunStatus, SafetyCheck, SyncPlan, TransferConfig,
 };
 use synvero_state::{ConfigError, DbError, PathsError, StateDb};
 use synvero_storage::{Endpoint, StorageError};
@@ -30,6 +30,8 @@ pub enum EngineError {
     Filter(#[from] FilterError),
     #[error("job not found: {0}")]
     JobNotFound(String),
+    #[error("conflict not found: {0}")]
+    ConflictNotFound(String),
     #[error("endpoint unavailable ({side}): {reason}")]
     EndpointUnavailable { side: &'static str, reason: String },
     #[error("endpoint identity mismatch ({side}): expected '{expected}', found {actual:?}")]
@@ -324,19 +326,127 @@ fn execute_single_item(
                 }
             }
         }
+        ActionKind::DeleteFromSource => {
+            let op = || source_ep.delete_with_policy(&item.relative_path, &job.deletion_policy);
+            match run_with_retry(&job.transfer, op) {
+                Ok(()) => {
+                    let _ = db.delete_baseline_entry(&job.id, &item.relative_path);
+                    counters.lock().unwrap().files_deleted += 1;
+                }
+                Err(err) => {
+                    counters.lock().unwrap().errors.push(RunErrorItem {
+                        relative_path: item.relative_path.clone(),
+                        message: err.to_string(),
+                    });
+                }
+            }
+        }
+        ActionKind::KeepBoth => {
+            let op = || -> Result<(u64, i64, String, u64, i64), StorageError> {
+                let copy_path = conflict_copy_path(&item.relative_path);
+                let (t_bytes, t_mtime) =
+                    copy_between_to_path(target_ep, source_ep, &item.relative_path, &copy_path, limiter.cloned())?;
+                let _ = copy_between_to_path(
+                    target_ep,
+                    target_ep,
+                    &item.relative_path,
+                    &copy_path,
+                    limiter.cloned(),
+                )?;
+                let (s_bytes, s_mtime) =
+                    copy_between(source_ep, target_ep, &item.relative_path, limiter.cloned())?;
+                Ok((s_bytes, s_mtime, copy_path, t_bytes, t_mtime))
+            };
+            match run_with_retry(&job.transfer, op) {
+                Ok((s_bytes, s_mtime, copy_path, t_bytes, t_mtime)) => {
+                    let _ = db.upsert_baseline_entry(
+                        &job.id,
+                        &BaselineEntry {
+                            relative_path: item.relative_path.clone(),
+                            size: s_bytes,
+                            modified_ms: s_mtime,
+                            hash: None,
+                            synced_at_ms: now_ms,
+                        },
+                    );
+                    let _ = db.upsert_baseline_entry(
+                        &job.id,
+                        &BaselineEntry {
+                            relative_path: copy_path,
+                            size: t_bytes,
+                            modified_ms: t_mtime,
+                            hash: None,
+                            synced_at_ms: now_ms,
+                        },
+                    );
+                    let mut c = counters.lock().unwrap();
+                    c.bytes_transferred += s_bytes + t_bytes;
+                    c.files_updated += 1;
+                }
+                Err(err) => {
+                    counters.lock().unwrap().errors.push(RunErrorItem {
+                        relative_path: item.relative_path.clone(),
+                        message: err.to_string(),
+                    });
+                }
+            }
+        }
+        ActionKind::Conflict => {
+            let record = ConflictRecord {
+                id: Uuid::new_v4().to_string(),
+                job_id: job.id.clone(),
+                job_name: job.name.clone(),
+                relative_path: item.relative_path.clone(),
+                kind: item.conflict_kind.unwrap_or(ConflictKind::BothModified),
+                source_size: item.source_size,
+                source_modified_ms: item.source_modified_ms,
+                target_size: item.target_size,
+                target_modified_ms: item.target_modified_ms,
+                detected_at_ms: now_ms,
+            };
+            let _ = db.upsert_conflict(&record);
+        }
     }
 }
 
-fn copy_between(
+pub fn conflict_copy_path(relative_path: &str) -> String {
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+    let (dir, name) = match relative_path.rsplit_once('/') {
+        Some((d, f)) => (Some(d), f),
+        None => (None, relative_path),
+    };
+    let copy_name = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
+            format!("{stem}.conflict-{stamp}.{ext}")
+        }
+        _ => format!("{name}.conflict-{stamp}"),
+    };
+    match dir {
+        Some(d) => format!("{d}/{copy_name}"),
+        None => copy_name,
+    }
+}
+
+pub(crate) fn copy_between_to_path(
+    from: &dyn Endpoint,
+    to: &dyn Endpoint,
+    src_relative_path: &str,
+    dst_relative_path: &str,
+    limiter: Option<Arc<BandwidthLimiter>>,
+) -> Result<(u64, i64), StorageError> {
+    let (reader, modified_ms) = from.open_read(src_relative_path)?;
+    let mut throttled = ThrottledReader::new(reader, limiter);
+    let bytes = to.write_atomic(dst_relative_path, &mut throttled, modified_ms)?;
+    Ok((bytes, modified_ms))
+}
+
+pub(crate) fn copy_between(
     from: &dyn Endpoint,
     to: &dyn Endpoint,
     relative_path: &str,
     limiter: Option<Arc<BandwidthLimiter>>,
 ) -> Result<(u64, i64), StorageError> {
-    let (reader, modified_ms) = from.open_read(relative_path)?;
-    let mut throttled = ThrottledReader::new(reader, limiter);
-    let bytes = to.write_atomic(relative_path, &mut throttled, modified_ms)?;
-    Ok((bytes, modified_ms))
+    copy_between_to_path(from, to, relative_path, relative_path, limiter)
 }
 
 fn is_retryable(err: &StorageError) -> bool {
@@ -404,6 +514,7 @@ mod tests {
             deletion_policy: DeletionPolicy::default(),
             transfer: TransferConfig::default(),
             trigger: synvero_core::TriggerConfig::default(),
+            conflict_policy: synvero_core::ConflictPolicy::default(),
             timestamp_tolerance_secs: 2,
             enabled: true,
         }

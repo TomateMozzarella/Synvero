@@ -3,11 +3,12 @@ use std::fs;
 use std::path::PathBuf;
 
 use synvero_core::{
-    ActionKind, AppInfo, AppPreferences, BaselineEntry, CompareMethod, DeletionGuardConfig,
-    DeletionPolicy, DiagnosticsSummary, EndpointConfig, ExecutionResult, FileEntry, FilterConfig,
-    JobConfig, JobOverview, LanguagePreference, NtfyConfig, PlanItem, PlanSummary, ProbeStatus,
-    RunErrorItem, RunRecord, RunStatus, RuntimeJobPhase, RuntimeJobSnapshot, SafetyCheck, SyncMode,
-    SyncPlan, ThemePreference, TransferConfig, TriggerConfig,
+    ActionKind, AppInfo, AppPreferences, BaselineEntry, CompareMethod, ConflictKind,
+    ConflictPolicy, ConflictRecord, ConflictResolution, DeletionGuardConfig, DeletionPolicy,
+    DiagnosticsSummary, EndpointConfig, ExecutionResult, FileEntry, FilterConfig, JobConfig,
+    JobOverview, LanguagePreference, NtfyConfig, PlanItem, PlanSummary, ProbeStatus, RunErrorItem,
+    RunRecord, RunStatus, RuntimeJobPhase, RuntimeJobSnapshot, SafetyCheck, SyncMode, SyncPlan,
+    ThemePreference, TransferConfig, TriggerConfig,
 };
 use ts_rs::TS;
 
@@ -21,11 +22,15 @@ fn render_ts() -> String {
         DeletionPolicy::decl(),
         TransferConfig::decl(),
         TriggerConfig::decl(),
+        ConflictPolicy::decl(),
         JobConfig::decl(),
         FileEntry::decl(),
         BaselineEntry::decl(),
         ProbeStatus::decl(),
         ActionKind::decl(),
+        ConflictKind::decl(),
+        ConflictResolution::decl(),
+        ConflictRecord::decl(),
         PlanItem::decl(),
         PlanSummary::decl(),
         SafetyCheck::decl(),

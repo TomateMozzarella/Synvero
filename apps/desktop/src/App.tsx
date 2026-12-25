@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   Bell,
   Download,
   Eye,
@@ -19,6 +20,8 @@ import {
 import type {
   AppInfo,
   AppPreferences,
+  ConflictRecord,
+  ConflictResolution,
   DiagnosticsSummary,
   JobConfig,
   JobOverview,
@@ -33,7 +36,7 @@ import { getTranslations } from "./i18n/translations";
 import { JobWizardModal } from "./components/JobWizardModal";
 import { PreviewDrawer } from "./components/PreviewDrawer";
 
-type NavTab = "overview" | "activity" | "settings";
+type NavTab = "overview" | "conflicts" | "activity" | "settings";
 
 const DEFAULT_PREFS: AppPreferences = {
   language: "en",
@@ -55,6 +58,8 @@ export default function App() {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [prefs, setPrefs] = useState<AppPreferences>(DEFAULT_PREFS);
   const [overviews, setOverviews] = useState<JobOverview[]>([]);
+  const [conflicts, setConflicts] = useState<ConflictRecord[]>([]);
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [runtimePaused, setRuntimePaused] = useState(false);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsSummary | null>(null);
@@ -91,13 +96,14 @@ export default function App() {
     setLoading(true);
     setBannerError(null);
     try {
-      const [info, loadedPrefs, jobs, history, paused, diag] = await Promise.all([
+      const [info, loadedPrefs, jobs, history, paused, diag, openConflicts] = await Promise.all([
         api.getAppInfo(),
         api.getPreferences(),
         api.listJobOverviews(),
         api.listRuns(null, 50),
         api.getRuntimePaused(),
         api.getDiagnostics(),
+        api.listConflicts(null),
       ]);
       setAppInfo(info);
       setPrefs(loadedPrefs);
@@ -105,12 +111,26 @@ export default function App() {
       setRuns(history);
       setRuntimePaused(paused);
       setDiagnostics(diag);
+      setConflicts(openConflicts);
     } catch (err) {
       setBannerError(String(err));
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const handleResolveConflict = async (conflictId: string, resolution: ConflictResolution) => {
+    setResolvingId(conflictId);
+    setBannerError(null);
+    try {
+      await api.resolveConflict(conflictId, resolution);
+      await reloadAll();
+    } catch (err) {
+      setBannerError(String(err));
+    } finally {
+      setResolvingId(null);
+    }
+  };
 
   useEffect(() => {
     void reloadAll();
@@ -319,6 +339,7 @@ export default function App() {
           {(
             [
               ["overview", t.navOverview, LayoutDashboard],
+              ["conflicts", t.navConflicts, AlertTriangle],
               ["activity", t.navActivity, Activity],
               ["settings", t.navSettings, Settings],
             ] as const
@@ -327,14 +348,21 @@ export default function App() {
               key={key}
               type="button"
               onClick={() => setTab(key)}
-              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium transition ${
+              className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-sm font-medium transition ${
                 tab === key
                   ? "bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300"
                   : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
               }`}
             >
-              <Icon className="h-4 w-4" />
-              {label}
+              <span className="flex items-center gap-2.5">
+                <Icon className="h-4 w-4" />
+                {label}
+              </span>
+              {key === "conflicts" && conflicts.length > 0 && (
+                <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white">
+                  {conflicts.length}
+                </span>
+              )}
             </button>
           ))}
         </nav>
@@ -513,6 +541,91 @@ export default function App() {
                           className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40"
                         >
                           <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === "conflicts" && (
+          <div className="space-y-4">
+            <h1 className="text-2xl font-semibold tracking-tight">{t.conflictsTitle}</h1>
+            {conflicts.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
+                {t.conflictsEmpty}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {conflicts.map((c) => (
+                  <div
+                    key={c.id}
+                    className="rounded-2xl border border-amber-200 bg-white p-5 dark:border-amber-900/50 dark:bg-slate-900"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
+                            {c.job_name}
+                          </span>
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                            {c.kind}
+                          </span>
+                        </div>
+                        <div className="mt-1 truncate font-mono text-sm font-medium">
+                          {c.relative_path}
+                        </div>
+                        <div className="mt-2 grid grid-cols-2 gap-4 text-xs text-slate-500 dark:text-slate-400">
+                          <div>
+                            <strong>{t.source}:</strong>{" "}
+                            {c.source_size !== null
+                              ? `${formatBytes(c.source_size)} · ${
+                                  c.source_modified_ms
+                                    ? new Date(c.source_modified_ms).toLocaleString()
+                                    : ""
+                                }`
+                              : t.missingSide}
+                          </div>
+                          <div>
+                            <strong>{t.target}:</strong>{" "}
+                            {c.target_size !== null
+                              ? `${formatBytes(c.target_size)} · ${
+                                  c.target_modified_ms
+                                    ? new Date(c.target_modified_ms).toLocaleString()
+                                    : ""
+                                }`
+                              : t.missingSide}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={resolvingId === c.id}
+                          onClick={() => void handleResolveConflict(c.id, "keep_source")}
+                          className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
+                        >
+                          {t.keepSourceBtn}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={resolvingId === c.id}
+                          onClick={() => void handleResolveConflict(c.id, "keep_target")}
+                          className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
+                        >
+                          {t.keepTargetBtn}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={resolvingId === c.id}
+                          onClick={() => void handleResolveConflict(c.id, "keep_both")}
+                          className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+                        >
+                          {t.keepBothBtn}
                         </button>
                       </div>
                     </div>

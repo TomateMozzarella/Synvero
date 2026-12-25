@@ -3,6 +3,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type {
   AppInfo,
   AppPreferences,
+  ConflictRecord,
+  ConflictResolution,
   DiagnosticsSummary,
   ExecutionResult,
   JobConfig,
@@ -37,6 +39,10 @@ export const api = {
     invoke<boolean>("set_runtime_paused", { paused }),
   getDiagnostics: () => invoke<DiagnosticsSummary>("get_diagnostics"),
   testNtfy: () => invoke<void>("test_ntfy"),
+  listConflicts: (jobId?: string | null) =>
+    invoke<ConflictRecord[]>("list_conflicts", { jobId: jobId ?? null }),
+  resolveConflict: (conflictId: string, resolution: ConflictResolution) =>
+    invoke<void>("resolve_conflict", { conflictId, resolution }),
   pickDirectory: async (): Promise<string | null> => {
     const selected = await open({ directory: true, multiple: false });
     return typeof selected === "string" ? selected : null;

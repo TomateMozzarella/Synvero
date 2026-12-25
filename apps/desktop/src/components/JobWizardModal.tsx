@@ -2,6 +2,7 @@ import { useState } from "react";
 import { FolderOpen, ShieldCheck, X } from "lucide-react";
 import type {
   CompareMethod,
+  ConflictPolicy,
   DeletionPolicy,
   JobConfig,
   LanguagePreference,
@@ -34,6 +35,9 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
   const [mode, setMode] = useState<SyncMode>(initialJob?.mode ?? "update");
   const [compareMethod, setCompareMethod] = useState<CompareMethod>(
     initialJob?.compare_method ?? "size_and_time"
+  );
+  const [conflictPolicy, setConflictPolicy] = useState<ConflictPolicy>(
+    initialJob?.conflict_policy ?? "manual"
   );
 
   const initialTrigger = initialJob?.trigger ?? { kind: "manual" as const };
@@ -180,6 +184,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
           retry_delay_ms: initialJob?.transfer.retry_delay_ms ?? 400,
         },
         trigger: buildTrigger(),
+        conflict_policy: conflictPolicy,
         timestamp_tolerance_secs: initialJob?.timestamp_tolerance_secs ?? 2,
         enabled: initialJob?.enabled ?? true,
       };
@@ -339,6 +344,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                   [
                     ["update", t.modeUpdate],
                     ["mirror", t.modeMirror],
+                    ["two_way", t.modeTwoWay],
                     ["add_only", t.modeAddOnly],
                     ["restore", t.modeRestore],
                   ] as [SyncMode, string][]
@@ -347,7 +353,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                     key={value}
                     type="button"
                     onClick={() => setMode(value)}
-                    className={`rounded-xl border p-4 text-left transition ${
+                    className={`rounded-xl border p-3.5 text-left transition ${
                       mode === value
                         ? "border-blue-600 bg-blue-50/70 dark:bg-blue-950/30"
                         : "border-slate-200 hover:border-slate-300 dark:border-slate-800"
@@ -358,6 +364,38 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                   </button>
                 ))}
               </div>
+
+              {mode === "two_way" && (
+                <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                  <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    {t.conflictPolicyLabel}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {(
+                      [
+                        ["manual", t.conflictManual],
+                        ["keep_newest", t.conflictKeepNewest],
+                        ["keep_source", t.conflictKeepSource],
+                        ["keep_target", t.conflictKeepTarget],
+                        ["keep_both", t.conflictKeepBoth],
+                      ] as [ConflictPolicy, string][]
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setConflictPolicy(val)}
+                        className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                          conflictPolicy === val
+                            ? "border-blue-600 bg-blue-50/70 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300"
+                            : "border-slate-200 dark:border-slate-800"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-300">

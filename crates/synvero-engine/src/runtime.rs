@@ -433,6 +433,7 @@ mod tests {
                     debounce_secs: 1,
                     fallback_scan_minutes: 0,
                 },
+                conflict_policy: synvero_core::ConflictPolicy::default(),
                 timestamp_tolerance_secs: 2,
                 enabled: true,
             })
