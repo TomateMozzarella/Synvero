@@ -1,0 +1,16 @@
+[package]
+name = "synvero-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+synvero-core.workspace = true
+synvero-state.workspace = true
+synvero-storage.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,25 @@
+[package]
+name = "synvero-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "synvero"
+path = "src/main.rs"
+
+[lib]
+name = "synvero_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde.workspace = true
+synvero-core.workspace = true
+synvero-engine.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tokio.workspace = true
+tracing-subscriber.workspace = true

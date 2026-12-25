@@ -1,0 +1,15 @@
+[package]
+name = "synvero-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "synvero-cli"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+serde_json.workspace = true
+synvero-core.workspace = true
+synvero-engine.workspace = true

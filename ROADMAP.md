@@ -1,0 +1,34 @@
+# Synvero Roadmap
+
+## v0.1.0 — Foundation & First Safe Sync (Current)
+- Modular Cargo workspace (`core`, `storage`, `state`, `engine`, `cli`, `desktop`, `xtask`)
+- Portable (`portable.mode`) and Installed Windows path resolution
+- SQLite WAL database with baseline table and run history
+- Deterministic `Probe → Scan → Plan → Execute` pipeline
+- Sync modes: **Update**, **Mirror**, **Add Only**, **Restore**
+- Target identity marker (`.synvero-target`), atomic transfers, mass-deletion guard, glob filters, optional `blake3` comparison
+- Tauri 2 + React + TypeScript desktop UI (Dashboard, 4-step Job Wizard, Dry-Run Preview, Activity History, Settings, DE/EN, Dark/Light/System)
+- Automated Windows & Linux CI building NSIS `.exe` installer and Portable `.zip`
+
+## v0.2.0 — Versioning, Concurrency & Polish
+- Recycle Bin & retention-based file versioning for overwritten/deleted files
+- Parallel file transfer worker pool with configurable bandwidth throttling
+- Per-file locked-file retry queue and granular error reporting
+- Config import/export & virtualized preview table for 100k+ files
+
+## v0.3.0 — Real-Time Daemon, NAS Reconnect & System Tray
+- Dedicated `synvero-daemon` background process (~10–25 MB RAM) + Named Pipe IPC
+- Job state machine (`Watching` ⇄ `WaitingForTarget` with `5s → 15s → 30s → 60s` backoff)
+- Local `notify` file watcher with debounce + post-reconnect catch-up scan
+- Windows network-change, sleep/resume, and USB volume arrival (Volume-GUID) detection
+- System tray with true window close (0 WebView RAM in background), autostart, schedules, Windows notifications & `ntfy`
+
+## v0.4.0 — Two-Way Sync & Conflict Center
+- 3-way merge planner using the SQLite baseline
+- Rename/move detection and custom per-rule conflict resolution
+- Dedicated Conflict Center UI (keep left / keep right / keep both)
+
+## v0.5.0 – v1.0.0 — Scale, Linux & Remote Endpoints
+- Large directory benchmarks (500k–1M+ files) and incremental scanning optimizations
+- Linux `systemd` user daemon, AppImage / `.deb` packaging
+- Additional `Endpoint` implementations (`SftpEndpoint`, `WebDavEndpoint`)
