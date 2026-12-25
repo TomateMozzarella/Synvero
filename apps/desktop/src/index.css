@@ -47,3 +47,43 @@ body,
 .thin-scroll::-webkit-scrollbar-thumb:hover {
   background-color: rgba(14, 165, 233, 0.55);
 }
+
+@keyframes synvero-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-pop-origin {
+  transform-origin: top right;
+  animation: synvero-pop-in 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes synvero-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-handoff {
+  animation: synvero-fade-up 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

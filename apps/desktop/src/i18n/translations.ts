@@ -191,6 +191,8 @@ export const translations = {
     onboardingTitle: "Welcome to Synvero",
     onboardingSubtitle: "Fast, reliable file synchronization for your PC, drives, and NAS.",
     getStarted: "Get Started",
+    holdToDelete: "Hold to delete...",
+    holdToExecute: "Hold to confirm & sync",
   },
   de: {
     appTagline: "Dateisync",
@@ -382,6 +384,8 @@ export const translations = {
     onboardingTitle: "Willkommen bei Synvero",
     onboardingSubtitle: "Schnelle, verlässliche Dateisynchronisation für PC, USB-Platten und NAS.",
     getStarted: "Loslegen",
+    holdToDelete: "Halten zum Löschen...",
+    holdToExecute: "Halten zum Freigeben",
   },
 } as const;
 

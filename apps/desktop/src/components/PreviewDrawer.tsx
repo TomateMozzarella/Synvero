@@ -1,9 +1,11 @@
 import { useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, Play, Search, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Play, ShieldAlert, X } from "lucide-react";
 import type { ActionKind, LanguagePreference, SyncPlan } from "../lib/ipc.generated";
 import { formatBytes } from "../lib/api";
 import { getTranslations } from "../i18n/translations";
-import { Toggle } from "./Toggle";
+import { ExpandableSearch } from "./ExpandableSearch";
+import { HoldToConfirmButton } from "./HoldToConfirmButton";
+import { SegmentedTabs } from "./SegmentedTabs";
 
 interface Props {
   language: LanguagePreference;
@@ -38,7 +40,6 @@ export function PreviewDrawer({
   onExecute,
 }: Props) {
   const t = getTranslations(language);
-  const [confirmSafety, setConfirmSafety] = useState(false);
   const [actionFilter, setActionFilter] = useState<ActionFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [scrollTop, setScrollTop] = useState(0);
@@ -60,8 +61,7 @@ export function PreviewDrawer({
   );
   const visibleSlice = filteredItems.slice(startIdx, endIdx);
 
-  const canRun =
-    plan.summary.total_actions > 0 && (!plan.safety.blocked || confirmSafety) && !executing;
+  const canRun = plan.summary.total_actions > 0 && !executing;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-xs">
@@ -102,7 +102,7 @@ export function PreviewDrawer({
         </div>
 
         {plan.safety.blocked && (
-          <div className="mx-6 mt-4 space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <div className="mx-6 mt-4 space-y-1.5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
             <div className="flex items-center gap-2 font-semibold">
               <AlertTriangle className="h-4 w-4" />
               {t.safetyBlockedTitle}
@@ -112,54 +112,33 @@ export function PreviewDrawer({
                 <li key={r}>{r}</li>
               ))}
             </ul>
-            <Toggle
-              checked={confirmSafety}
-              onChange={setConfirmSafety}
-              label={t.safetyConfirmLabel}
-            />
           </div>
         )}
 
         {plan.items.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 px-6 pt-4">
-            <div className="relative min-w-44 flex-1">
-              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
-              <input
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setScrollTop(0);
-                }}
-                placeholder={t.searchFiles}
-                className="w-full rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950"
-              />
-            </div>
-            <div className="flex gap-1">
-              {(
-                [
-                  ["all", t.filterAll],
-                  ["copy", t.copyCount],
-                  ["update", t.updateCount],
-                  ["delete", t.deleteCount],
-                ] as [ActionFilter, string][]
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setActionFilter(key);
-                    setScrollTop(0);
-                  }}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
-                    actionFilter === key
-                      ? "bg-sky-600 text-white"
-                      : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-6 pt-4">
+            <SegmentedTabs
+              variant="subtle"
+              value={actionFilter}
+              onChange={(val) => {
+                setActionFilter(val);
+                setScrollTop(0);
+              }}
+              items={[
+                { value: "all", label: t.filterAll },
+                { value: "copy", label: t.copyCount },
+                { value: "update", label: t.updateCount },
+                { value: "delete", label: t.deleteCount },
+              ]}
+            />
+            <ExpandableSearch
+              value={searchQuery}
+              onChange={(v) => {
+                setSearchQuery(v);
+                setScrollTop(0);
+              }}
+              placeholder={t.searchFiles}
+            />
           </div>
         )}
 
@@ -228,15 +207,27 @@ export function PreviewDrawer({
           >
             {t.close}
           </button>
-          <button
-            type="button"
-            disabled={!canRun}
-            onClick={() => onExecute(confirmSafety)}
-            className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-40"
-          >
-            <Play className="h-4 w-4" />
-            {executing ? t.executing : t.executePlan}
-          </button>
+          {plan.safety.blocked ? (
+            <HoldToConfirmButton
+              disabled={!canRun}
+              label={t.holdToExecute}
+              holdingLabel={t.holdToExecute}
+              durationMs={1100}
+              icon={<ShieldAlert className="h-4 w-4" />}
+              onConfirm={() => void onExecute(true)}
+              className="inline-flex items-center rounded-xl border border-rose-500/40 bg-rose-600/10 px-4 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-600/15 dark:text-rose-300"
+            />
+          ) : (
+            <button
+              type="button"
+              disabled={!canRun}
+              onClick={() => void onExecute(false)}
+              className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+            >
+              <Play className="h-4 w-4" />
+              {executing ? t.executing : t.executePlan}
+            </button>
+          )}
         </div>
       </div>
     </div>

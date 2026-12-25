@@ -67,7 +67,20 @@ export function VersionsModal({ language, jobId, jobName, onClose }: Props) {
 
         <div className="thin-scroll flex-1 overflow-y-auto px-6 py-4">
           {loading ? (
-            <div className="py-12 text-center text-xs text-slate-500">Loading...</div>
+            <div className="space-y-2.5">
+              {[0, 1, 2].map((i) => (
+                <div
+                  key={i}
+                  className="flex items-center justify-between rounded-xl border border-slate-200 p-3.5 dark:border-slate-800"
+                >
+                  <div className="space-y-2">
+                    <div className="h-3.5 w-52 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                    <div className="h-2.5 w-32 animate-pulse rounded bg-slate-100 dark:bg-slate-800/70" />
+                  </div>
+                  <div className="h-7 w-20 animate-pulse rounded-lg bg-slate-200 dark:bg-slate-800" />
+                </div>
+              ))}
+            </div>
           ) : versions.length === 0 ? (
             <div className="py-12 text-center text-sm text-slate-500">{t.versionsEmpty}</div>
           ) : (

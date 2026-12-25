@@ -4,18 +4,13 @@ import {
   AlertTriangle,
   ExternalLink,
   Eye,
-  FolderOpen,
-  History,
   LayoutDashboard,
   Pause,
-  Pencil,
   Play,
   Plus,
   RefreshCw,
-  Search,
   Settings,
   Square,
-  Trash2,
 } from "lucide-react";
 import type {
   AppInfo,
@@ -40,6 +35,9 @@ import { PreviewDrawer } from "./components/PreviewDrawer";
 import { SettingsView } from "./components/SettingsView";
 import { VersionsModal } from "./components/VersionsModal";
 import { OnboardingModal } from "./components/OnboardingModal";
+import { JobActionMenu } from "./components/JobActionMenu";
+import { SegmentedTabs } from "./components/SegmentedTabs";
+import { ExpandableSearch } from "./components/ExpandableSearch";
 
 type NavTab = "overview" | "conflicts" | "activity" | "settings";
 type ActivityFilter = "all" | "succeeded" | "issues";
@@ -274,7 +272,6 @@ export default function App() {
   };
 
   const handleDeleteJob = async (jobId: string) => {
-    if (!window.confirm(t.confirmDeleteJob)) return;
     try {
       await api.deleteJob(jobId);
       await reloadAll();
@@ -529,8 +526,33 @@ export default function App() {
               </div>
             </div>
 
-            {overviews.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/70 px-6 py-16 text-center dark:border-slate-800 dark:bg-[#161b22]/50">
+            {loading && overviews.length === 0 ? (
+              <div className="space-y-3">
+                {[0, 1].map((idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-2xl border border-slate-200/90 bg-white p-5 dark:border-slate-800 dark:bg-[#161b22]"
+                  >
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="flex-1 space-y-2.5">
+                        <div className="flex items-center gap-2">
+                          <div className="h-5 w-40 animate-pulse rounded-md bg-slate-200 dark:bg-slate-800" />
+                          <div className="h-5 w-16 animate-pulse rounded-full bg-slate-100 dark:bg-slate-800/70" />
+                        </div>
+                        <div className="h-3.5 w-72 animate-pulse rounded bg-slate-100 dark:bg-slate-800/70" />
+                        <div className="h-3 w-48 animate-pulse rounded bg-slate-100 dark:bg-slate-800/60" />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="h-8 w-20 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" />
+                        <div className="h-8 w-24 animate-pulse rounded-lg bg-slate-200 dark:bg-slate-800" />
+                        <div className="h-8 w-8 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : overviews.length === 0 ? (
+              <div className="animate-handoff flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/70 px-6 py-16 text-center dark:border-slate-800 dark:bg-[#161b22]/50">
                 <img
                   src="/synvero-logo.png"
                   alt="Synvero"
@@ -553,7 +575,7 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <div className="space-y-3">
+              <div className="animate-handoff space-y-3">
                 {overviews.map(({ job, target_probe, last_run, runtime }) => {
                   const prog = liveProgress[job.id];
                   const isRunning = executingJobId === job.id;
@@ -591,66 +613,64 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => void handlePreview(job)}
-                            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                            className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 px-3 text-xs font-medium transition hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
                           >
                             <Eye className="h-3.5 w-3.5" />
                             {t.preview}
                           </button>
-                          {isRunning ? (
-                            <button
-                              type="button"
-                              onClick={() => void api.cancelJob(job.id)}
-                              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
-                            >
-                              <Square className="h-3 w-3 fill-current" />
-                              {t.cancelSync}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={target_probe.status !== "ready"}
-                              onClick={() => void handleExecute(job, false)}
-                              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
-                            >
-                              <Play className="h-3.5 w-3.5" />
-                              {t.syncNow}
-                            </button>
-                          )}
+
                           <button
                             type="button"
-                            onClick={() => setVersionsJob({ id: job.id, name: job.name })}
-                            title={t.versions}
-                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            disabled={!isRunning && target_probe.status !== "ready"}
+                            onClick={() =>
+                              isRunning ? void api.cancelJob(job.id) : void handleExecute(job, false)
+                            }
+                            title={isRunning ? t.cancelSync : t.syncNow}
+                            className={`group relative inline-flex h-8 items-center justify-center overflow-hidden whitespace-nowrap rounded-lg text-xs font-medium transition-all duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] disabled:opacity-40 ${
+                              isRunning
+                                ? "w-36 border border-sky-500/40 bg-sky-50 text-sky-900 hover:border-rose-400 hover:bg-rose-50 hover:text-rose-700 dark:border-sky-500/30 dark:bg-sky-950/50 dark:text-sky-100 dark:hover:border-rose-500/50 dark:hover:bg-rose-950/60 dark:hover:text-rose-200"
+                                : "w-auto bg-sky-600 px-3 text-white hover:bg-sky-500"
+                            }`}
                           >
-                            <History className="h-4 w-4" />
+                            {isRunning && (
+                              <span
+                                aria-hidden="true"
+                                style={{ width: `${Math.max(pct, 6)}%` }}
+                                className="pointer-events-none absolute inset-y-0 left-0 bg-sky-500/20 transition-[width] duration-200 group-hover:bg-rose-500/15 dark:bg-sky-400/25"
+                              />
+                            )}
+                            <span className="relative z-10 inline-flex items-center gap-1.5 px-2.5">
+                              {isRunning ? (
+                                <>
+                                  <Square className="h-3 w-3 shrink-0 fill-current text-sky-600 transition-colors group-hover:text-rose-600 dark:text-sky-400 dark:group-hover:text-rose-400" />
+                                  <span className="group-hover:hidden">
+                                    {prog && prog.total_files > 0 ? `${pct}%` : t.executing}
+                                  </span>
+                                  <span className="hidden group-hover:inline">{t.cancelSync}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Play className="h-3.5 w-3.5 shrink-0" />
+                                  {t.syncNow}
+                                </>
+                              )}
+                            </span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void api.openInExplorer(job.target.path)}
-                            title={t.openFolder}
-                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-                          >
-                            <FolderOpen className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
+
+                          <JobActionMenu
+                            versionsLabel={t.versions}
+                            openFolderLabel={t.openFolder}
+                            editLabel={t.edit}
+                            deleteLabel={t.delete}
+                            holdDeleteLabel={t.holdToDelete}
+                            onVersions={() => setVersionsJob({ id: job.id, name: job.name })}
+                            onOpenFolder={() => void api.openInExplorer(job.target.path)}
+                            onEdit={() => {
                               setEditingJob(job);
                               setWizardOpen(true);
                             }}
-                            title={t.edit}
-                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteJob(job.id)}
-                            title={t.delete}
-                            className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                            onDelete={() => void handleDeleteJob(job.id)}
+                          />
                         </div>
                       </div>
 
@@ -772,37 +792,21 @@ export default function App() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h1 className="text-2xl font-semibold tracking-tight">{t.activityTitle}</h1>
               <div className="flex items-center gap-2">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
-                  <input
-                    value={activitySearch}
-                    onChange={(e) => setActivitySearch(e.target.value)}
-                    placeholder={t.searchActivity}
-                    className="w-48 rounded-xl border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-[#161b22]"
-                  />
-                </div>
-                <div className="flex gap-1">
-                  {(
-                    [
-                      ["all", t.filterAll],
-                      ["succeeded", t.filterSucceeded],
-                      ["issues", t.filterIssues],
-                    ] as [ActivityFilter, string][]
-                  ).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setActivityFilter(key)}
-                      className={`rounded-lg px-2.5 py-1.5 text-xs font-medium ${
-                        activityFilter === key
-                          ? "bg-sky-600 text-white"
-                          : "bg-white text-slate-600 dark:bg-[#161b22] dark:text-slate-300"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                <ExpandableSearch
+                  value={activitySearch}
+                  onChange={setActivitySearch}
+                  placeholder={t.searchActivity}
+                />
+                <SegmentedTabs<ActivityFilter>
+                  variant="surface"
+                  value={activityFilter}
+                  onChange={setActivityFilter}
+                  items={[
+                    { value: "all", label: t.filterAll },
+                    { value: "succeeded", label: t.filterSucceeded },
+                    { value: "issues", label: t.filterIssues },
+                  ]}
+                />
               </div>
             </div>
 

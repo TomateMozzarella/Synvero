@@ -2,6 +2,18 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.5.1] - 2026-12-25
+
+### Added
+- **Micro-Interactions Polish (CSS/GPU-only, `prefers-reduced-motion` aware):**
+  - **Toggle Squash:** Tactile spring-squish feel on all Windows-11-style toggle switches.
+  - **Tab Pill Glide:** Smoothly gliding active indicator pill across Settings tabs, Notification provider tabs, Activity status filters, and Preview action filters.
+  - **Hold to Confirm:** Intentional press-and-hold confirmation with live fill progress for destructive actions (deleting sync jobs and approving guarded mass deletions), replacing jarring `window.confirm()` dialogs.
+  - **Origin-Aware Job Action Menu:** Decluttered job cards with a crisp `···` popover menu animating from its trigger origin for Versions, Open Folder, Edit, and Hold-to-Confirm Delete.
+  - **Button to Progress:** Sync button smoothly morphs into a live progress pill showing completion percentage and hovering to Cancel.
+  - **Skeleton Handoff:** Shimmering loading placeholders for the Overview job list and Version Browser that fade cleanly into real data.
+  - **Search Expand:** Compact search icon that smoothly expands into a search field in Activity and Preview.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

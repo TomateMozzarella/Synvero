@@ -19,6 +19,7 @@ import type {
 } from "../lib/ipc.generated";
 import { api } from "../lib/api";
 import { getTranslations } from "../i18n/translations";
+import { SegmentedTabs } from "./SegmentedTabs";
 import { Toggle } from "./Toggle";
 
 interface Props {
@@ -120,23 +121,11 @@ export function SettingsView({
     <div className="flex h-full flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">{t.settingsTitle}</h1>
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-900">
-          {tabs.map(([key, label, Icon]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setSubTab(key)}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
-                subTab === key
-                  ? "bg-slate-900 text-white dark:bg-sky-600"
-                  : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {label}
-            </button>
-          ))}
-        </div>
+        <SegmentedTabs
+          value={subTab}
+          onChange={setSubTab}
+          items={tabs.map(([value, label, icon]) => ({ value, label, icon }))}
+        />
       </div>
 
       {subTab === "general" && (
@@ -349,22 +338,17 @@ export function SettingsView({
 
           <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-3 dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center justify-between gap-2">
-              <div className="inline-flex rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
-                {(["ntfy", "gotify", "webhook", "email"] as const).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setProviderTab(p)}
-                    className={`rounded-lg px-3 py-1 text-xs font-medium capitalize transition ${
-                      providerTab === p
-                        ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-900 dark:text-white"
-                        : "text-slate-600 dark:text-slate-400"
-                    }`}
-                  >
-                    {p}
-                  </button>
-                ))}
-              </div>
+              <SegmentedTabs
+                variant="subtle"
+                value={providerTab}
+                onChange={setProviderTab}
+                items={[
+                  { value: "ntfy", label: "ntfy" },
+                  { value: "gotify", label: "Gotify" },
+                  { value: "webhook", label: "Webhook" },
+                  { value: "email", label: "Email" },
+                ]}
+              />
               <button
                 type="button"
                 onClick={() => void handleTestProvider(providerTab)}
