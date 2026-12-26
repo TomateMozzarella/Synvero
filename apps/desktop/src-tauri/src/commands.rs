@@ -573,3 +573,20 @@ pub async fn resolve_conflict(
     .await
     .map_err(|e| format!("task join error: {e}"))?
 }
+
+#[tauri::command]
+pub fn save_remote_endpoint_secret(uri: String, password: String) -> Result<(), String> {
+    synvero_engine::save_remote_endpoint_secret(&uri, &password)
+}
+
+#[tauri::command]
+pub async fn test_remote_endpoint(
+    uri: String,
+    password: Option<String>,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        synvero_engine::test_remote_endpoint(&uri, password.as_deref())
+    })
+    .await
+    .map_err(|e| format!("task join error: {e}"))?
+}

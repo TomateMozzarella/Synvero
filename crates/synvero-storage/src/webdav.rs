@@ -20,6 +20,10 @@ pub struct WebDavEndpoint {
 
 impl WebDavEndpoint {
     pub fn from_uri(raw: &str) -> Self {
+        Self::from_uri_with_password(raw, None)
+    }
+
+    pub fn from_uri_with_password(raw: &str, secret_password: Option<&str>) -> Self {
         let trimmed = raw.trim().trim_end_matches('/');
         let normalized = if let Some(rest) = trimmed.strip_prefix("webdavs://") {
             format!("https://{rest}")
@@ -29,7 +33,7 @@ impl WebDavEndpoint {
             trimmed.to_string()
         };
 
-        let (base_url, auth_header) = extract_basic_auth(&normalized);
+        let (base_url, auth_header) = extract_basic_auth(&normalized, secret_password);
         Self {
             base_url,
             auth_header,
@@ -383,7 +387,41 @@ fn extract_tag_text(orig: &str, lower: &str, tag: &str) -> Option<String> {
     None
 }
 
-fn extract_basic_auth(url: &str) -> (String, Option<String>) {
+/// Computes a deterministic OS Credential Manager lookup key for a WebDAV URI
+/// after stripping any inline password and normalizing scheme/trailing slashes.
+pub fn webdav_secret_key(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let normalized = if let Some(rest) = trimmed.strip_prefix("webdavs://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("webdav://") {
+        format!("http://{rest}")
+    } else {
+        trimmed.to_string()
+    };
+
+    let canonical = if let Some(scheme_idx) = normalized.find("://") {
+        let scheme = &normalized[..scheme_idx + 3];
+        let rest = &normalized[scheme_idx + 3..];
+        let slash_idx = rest.find('/').unwrap_or(rest.len());
+        let authority = &rest[..slash_idx];
+        let path = &rest[slash_idx..];
+        if let Some(at_idx) = authority.rfind('@') {
+            let user_part = &authority[..at_idx];
+            let user = user_part.split(':').next().unwrap_or(user_part);
+            let host = authority[at_idx + 1..].to_ascii_lowercase();
+            format!("{scheme}{user}@{host}{path}")
+        } else {
+            format!("{scheme}{}{path}", authority.to_ascii_lowercase())
+        }
+    } else {
+        normalized.to_ascii_lowercase()
+    };
+
+    let digest = blake3::hash(canonical.as_bytes()).to_hex();
+    format!("webdav:{}", &digest[..32])
+}
+
+fn extract_basic_auth(url: &str, secret_password: Option<&str>) -> (String, Option<String>) {
     let Some(scheme_idx) = url.find("://") else {
         return (url.to_string(), None);
     };
@@ -395,8 +433,18 @@ fn extract_basic_auth(url: &str) -> (String, Option<String>) {
     if let Some(at_idx) = authority.rfind('@') {
         let creds = &authority[..at_idx];
         let host = &authority[at_idx + 1..];
-        let auth = format!("Basic {}", base64_encode(creds.as_bytes()));
+        let full_creds = if creds.contains(':') {
+            creds.to_string()
+        } else if let Some(pw) = secret_password.filter(|p| !p.is_empty()) {
+            format!("{creds}:{pw}")
+        } else {
+            creds.to_string()
+        };
+        let auth = format!("Basic {}", base64_encode(full_creds.as_bytes()));
         (format!("{scheme}{host}{path}"), Some(auth))
+    } else if let Some(pw) = secret_password.filter(|p| !p.is_empty() && p.contains(':')) {
+        let auth = format!("Basic {}", base64_encode(pw.as_bytes()));
+        (url.to_string(), Some(auth))
     } else {
         (url.to_string(), None)
     }
@@ -474,8 +522,27 @@ mod tests {
 
     #[test]
     fn parses_webdav_uri_and_basic_auth() {
-        let ep = WebDavEndpoint::from_uri("webdavs://alice:secret@nas.local/remote.php/dav/files/alice/");
+        let ep = WebDavEndpoint::from_uri(
+            "webdavs://alice:secret@nas.local/remote.php/dav/files/alice/",
+        );
         assert_eq!(ep.base_url, "https://nas.local/remote.php/dav/files/alice");
         assert!(ep.auth_header.as_deref().unwrap().starts_with("Basic "));
+    }
+
+    #[test]
+    fn combines_password_free_uri_with_credential_manager_secret() {
+        let ep = WebDavEndpoint::from_uri_with_password(
+            "webdavs://alice@nas.local/remote.php/dav/files/alice/",
+            Some("vault-pass"),
+        );
+        assert_eq!(ep.base_url, "https://nas.local/remote.php/dav/files/alice");
+        assert_eq!(
+            ep.auth_header.as_deref(),
+            Some("Basic YWxpY2U6dmF1bHQtcGFzcw==")
+        );
+        assert_eq!(
+            webdav_secret_key("webdavs://alice@NAS.local/remote.php/dav/files/alice/"),
+            webdav_secret_key("https://alice:old@nas.local/remote.php/dav/files/alice")
+        );
     }
 }

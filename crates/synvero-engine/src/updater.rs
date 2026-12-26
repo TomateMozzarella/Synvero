@@ -179,11 +179,11 @@ pub fn download_and_install_update(
             let _ = std::process::Command::new("explorer")
                 .args(["/select,", &dest_path.display().to_string()])
                 .spawn();
-            return Ok(format!(
+            Ok(format!(
                 "Downloaded & verified {} in {}",
                 asset.name,
                 dest_path.display()
-            ));
+            ))
         } else {
             // Run NSIS silent upgrade (/S). hooks.nsh stops running synvero & daemon safely.
             std::process::Command::new(&dest_path)
@@ -191,7 +191,7 @@ pub fn download_and_install_update(
                 .creation_flags(DETACHED_PROCESS)
                 .spawn()
                 .map_err(|e| format!("Failed to launch installer: {e}"))?;
-            return Ok(format!("Installing Synvero v{latest}..."));
+            Ok(format!("Installing Synvero v{latest}..."))
         }
     }
 

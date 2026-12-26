@@ -2,11 +2,16 @@ import { useState } from "react";
 import {
   ArrowLeftRight,
   ArrowRight,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cloud,
   CopyPlus,
+  HardDrive,
+  KeyRound,
   RefreshCw,
   RotateCcw,
+  Server,
   ShieldCheck,
   Sliders,
   X,
@@ -68,6 +73,17 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
   const t = getTranslations(language);
   const [step, setStep] = useState(0);
   const [folderTab, setFolderTab] = useState<"source" | "target">("source");
+  const [endpointKind, setEndpointKind] = useState<"local" | "webdav" | "sftp">("local");
+  const [remoteUrl, setRemoteUrl] = useState("");
+  const [remoteUser, setRemoteUser] = useState("");
+  const [remotePassword, setRemotePassword] = useState("");
+  const [sftpHost, setSftpHost] = useState("");
+  const [sftpPort, setSftpPort] = useState("22");
+  const [sftpPath, setSftpPath] = useState("/backup");
+  const [remoteTesting, setRemoteTesting] = useState(false);
+  const [remoteTestResult, setRemoteTestResult] = useState<{ ok: boolean; msg: string } | null>(
+    null
+  );
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -87,6 +103,9 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
   );
   const [symlinkPolicy, setSymlinkPolicy] = useState<SymlinkPolicy>(
     initialJob?.symlink_policy ?? "ignore"
+  );
+  const [preservePermissions, setPreservePermissions] = useState(
+    initialJob?.preserve_permissions ?? false
   );
   const [conflictPolicy, setConflictPolicy] = useState<ConflictPolicy>(
     initialJob?.conflict_policy ?? "manual"
@@ -182,6 +201,35 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
     if (!nameManual) {
       setName(suggestJobName(sourcePath, nextPath));
     }
+  };
+
+  const buildRemoteUri = (): string | null => {
+    if (endpointKind === "webdav") {
+      const raw = remoteUrl.trim().replace(/\/+$/, "");
+      if (!raw) return null;
+      const isPlainHttp = raw.startsWith("http://") || raw.startsWith("webdav://");
+      const scheme = isPlainHttp ? "webdav://" : "webdavs://";
+      const withoutScheme = raw.replace(/^(https?|webdavs?):\/\//i, "");
+      const slashIdx = withoutScheme.indexOf("/");
+      const authority = slashIdx >= 0 ? withoutScheme.slice(0, slashIdx) : withoutScheme;
+      const path = slashIdx >= 0 ? withoutScheme.slice(slashIdx) : "";
+      const cleanHost = authority.includes("@")
+        ? authority.slice(authority.lastIndexOf("@") + 1)
+        : authority;
+      const user = remoteUser.trim();
+      return user ? `${scheme}${user}@${cleanHost}${path}` : `${scheme}${cleanHost}${path}`;
+    }
+    if (endpointKind === "sftp") {
+      const host = sftpHost.trim();
+      if (!host) return null;
+      const user = remoteUser.trim();
+      const port = sftpPort.trim();
+      const path = sftpPath.trim().startsWith("/") ? sftpPath.trim() : `/${sftpPath.trim()}`;
+      const auth = user ? `${user}@` : "";
+      const portPart = port && port !== "22" ? `:${port}` : "";
+      return `sftp://${auth}${host}${portPart}${path}`;
+    }
+    return null;
   };
 
   const effectiveName = name.trim() || suggestJobName(sourcePath, targetPath);
@@ -291,7 +339,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
         custom_rules: mode === "custom" ? customRules : null,
         compare_method: compareMethod,
         symlink_policy: symlinkPolicy,
-        preserve_permissions: initialJob?.preserve_permissions ?? false,
+        preserve_permissions: preservePermissions,
         filters: {
           include_globs: initialJob?.filters.include_globs ?? [],
           exclude_globs: excludeGlobs,
@@ -441,22 +489,217 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                   </button>
                 </div>
 
-                {folderTab === "source" ? (
-                  <InlineFolderPicker
-                    value={sourcePath}
-                    onChange={handleSourceChange}
-                    placeholder="C:\Users\Name\Documents"
-                    browseLabel={t.browse}
-                    emptyDirLabel={t.emptyDir}
-                  />
+                <div className="mb-3 flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      ["local", t.endpointLocal, HardDrive],
+                      ["webdav", t.endpointWebdav, Cloud],
+                      ["sftp", t.endpointSftp, Server],
+                    ] as const
+                  ).map(([kind, label, Icon]) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      onClick={() => {
+                        setEndpointKind(kind);
+                        setRemoteTestResult(null);
+                      }}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition ${
+                        endpointKind === kind
+                          ? "bg-sky-600 text-white shadow-xs"
+                          : "border border-slate-200/80 text-slate-600 hover:bg-slate-100 dark:border-white/[0.1] dark:text-slate-300 dark:hover:bg-white/[0.06]"
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {endpointKind === "local" ? (
+                  folderTab === "source" ? (
+                    <InlineFolderPicker
+                      value={sourcePath}
+                      onChange={handleSourceChange}
+                      placeholder="C:\Users\Name\Documents"
+                      browseLabel={t.browse}
+                      emptyDirLabel={t.emptyDir}
+                    />
+                  ) : (
+                    <InlineFolderPicker
+                      value={targetPath}
+                      onChange={handleTargetChange}
+                      placeholder="\\NAS\Backup\Documents"
+                      browseLabel={t.browse}
+                      emptyDirLabel={t.emptyDir}
+                    />
+                  )
                 ) : (
-                  <InlineFolderPicker
-                    value={targetPath}
-                    onChange={handleTargetChange}
-                    placeholder="\\NAS\Backup\Documents"
-                    browseLabel={t.browse}
-                    emptyDirLabel={t.emptyDir}
-                  />
+                  <div className="space-y-3 rounded-xl border border-slate-200/70 bg-slate-50/60 p-3.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                    {endpointKind === "webdav" ? (
+                      <>
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                            {t.remoteUrl}
+                          </label>
+                          <input
+                            value={remoteUrl}
+                            onChange={(e) => setRemoteUrl(e.target.value)}
+                            placeholder="https://cloud.example.com/remote.php/dav/files/user/Backup"
+                            className={`${FIELD_CLS} font-mono`}
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div>
+                            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                              {t.remoteUser}
+                            </label>
+                            <input
+                              value={remoteUser}
+                              onChange={(e) => setRemoteUser(e.target.value)}
+                              placeholder="alice"
+                              className={FIELD_CLS}
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+                              <KeyRound className="h-3.5 w-3.5 text-sky-500" />
+                              {t.remotePassVault}
+                            </label>
+                            <input
+                              type="password"
+                              value={remotePassword}
+                              onChange={(e) => setRemotePassword(e.target.value)}
+                              placeholder="••••••••"
+                              className={FIELD_CLS}
+                            />
+                          </div>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {t.remoteVaultHint}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <div className="sm:col-span-2">
+                            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                              {t.remoteHost}
+                            </label>
+                            <input
+                              value={sftpHost}
+                              onChange={(e) => setSftpHost(e.target.value)}
+                              placeholder="nas.local"
+                              className={`${FIELD_CLS} font-mono`}
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                              {t.remotePort}
+                            </label>
+                            <input
+                              value={sftpPort}
+                              onChange={(e) => setSftpPort(e.target.value)}
+                              placeholder="22"
+                              className={`${FIELD_CLS} font-mono`}
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div>
+                            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                              {t.remoteUser}
+                            </label>
+                            <input
+                              value={remoteUser}
+                              onChange={(e) => setRemoteUser(e.target.value)}
+                              placeholder="backup"
+                              className={FIELD_CLS}
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                              {t.remotePath}
+                            </label>
+                            <input
+                              value={sftpPath}
+                              onChange={(e) => setSftpPath(e.target.value)}
+                              placeholder="/volume1/backup"
+                              className={`${FIELD_CLS} font-mono`}
+                            />
+                          </div>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {t.remoteSftpHint}
+                        </p>
+                      </>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={remoteTesting}
+                          onClick={async () => {
+                            const uri = buildRemoteUri();
+                            if (!uri) return;
+                            setRemoteTesting(true);
+                            setRemoteTestResult(null);
+                            try {
+                              await api.testRemoteEndpoint(
+                                uri,
+                                endpointKind === "webdav" ? remotePassword : null
+                              );
+                              setRemoteTestResult({ ok: true, msg: t.connectionOk });
+                            } catch (err) {
+                              setRemoteTestResult({ ok: false, msg: String(err) });
+                            } finally {
+                              setRemoteTesting(false);
+                            }
+                          }}
+                          className="h-9 rounded-xl border border-slate-300/80 bg-white px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-white/[0.12] dark:bg-white/[0.06] dark:text-slate-200"
+                        >
+                          {remoteTesting ? t.testingConnection : t.testConnection}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const uri = buildRemoteUri();
+                            if (!uri) return;
+                            try {
+                              if (endpointKind === "webdav" && remotePassword.trim()) {
+                                await api.saveRemoteEndpointSecret(uri, remotePassword);
+                              }
+                              if (folderTab === "source") {
+                                handleSourceChange(uri);
+                              } else {
+                                handleTargetChange(uri);
+                              }
+                              setRemotePassword("");
+                              setRemoteTestResult({ ok: true, msg: t.secretSaved });
+                            } catch (err) {
+                              setRemoteTestResult({ ok: false, msg: String(err) });
+                            }
+                          }}
+                          className="h-9 rounded-xl bg-sky-600 px-3.5 text-xs font-medium text-white hover:bg-sky-500"
+                        >
+                          {t.applyRemote}
+                        </button>
+                      </div>
+                      {remoteTestResult && (
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                            remoteTestResult.ok
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-rose-600 dark:text-rose-400"
+                          }`}
+                        >
+                          {remoteTestResult.ok && <CheckCircle2 className="h-3.5 w-3.5" />}
+                          <span className="max-w-xs truncate">{remoteTestResult.msg}</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 )}
                 <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">{t.macrosHint}</p>
               </div>
@@ -955,6 +1198,11 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                       checked={detectRenames}
                       onChange={setDetectRenames}
                       label={t.detectRenames}
+                    />
+                    <Toggle
+                      checked={preservePermissions}
+                      onChange={setPreservePermissions}
+                      label={t.preservePermissions}
                     />
 
                     <div className="grid grid-cols-2 gap-3">

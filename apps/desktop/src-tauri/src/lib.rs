@@ -199,6 +199,8 @@ pub fn run() {
             commands::open_in_explorer,
             commands::list_conflicts,
             commands::resolve_conflict,
+            commands::save_remote_endpoint_secret,
+            commands::test_remote_endpoint,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Synvero");

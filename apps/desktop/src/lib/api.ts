@@ -85,6 +85,10 @@ export const api = {
     invoke<ConflictRecord[]>("list_conflicts", { jobId: jobId ?? null }),
   resolveConflict: (conflictId: string, resolution: ConflictResolution) =>
     invoke<void>("resolve_conflict", { conflictId, resolution }),
+  saveRemoteEndpointSecret: (uri: string, password: string) =>
+    invoke<void>("save_remote_endpoint_secret", { uri, password }),
+  testRemoteEndpoint: (uri: string, password?: string | null) =>
+    invoke<string>("test_remote_endpoint", { uri, password: password ?? null }),
   pickDirectory: async (): Promise<string | null> => {
     const selected = await open({ directory: true, multiple: false });
     return typeof selected === "string" ? selected : null;

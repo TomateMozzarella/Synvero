@@ -101,7 +101,7 @@ impl SynveroService {
         let mut overviews = Vec::with_capacity(cfg.jobs.len());
 
         for job in cfg.jobs {
-            let source_probe = match synvero_storage::open_endpoint(&job.source.path, job.symlink_policy) {
+            let source_probe = match crate::open_endpoint_resolved(&job.source.path, job.symlink_policy) {
                 Ok(ep) => ep.probe(
                     job.source.expected_marker_id.as_deref(),
                     job.source.require_marker,
@@ -110,7 +110,7 @@ impl SynveroService {
                     reason: e.to_string(),
                 },
             };
-            let target_probe = match synvero_storage::open_endpoint(&job.target.path, job.symlink_policy) {
+            let target_probe = match crate::open_endpoint_resolved(&job.target.path, job.symlink_policy) {
                 Ok(ep) => ep.probe(
                     job.target.expected_marker_id.as_deref(),
                     job.target.require_marker,
@@ -341,14 +341,14 @@ impl SynveroService {
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-        let ep = synvero_storage::open_endpoint(target_path, synvero_core::SymlinkPolicy::Ignore)?;
+        let ep = crate::open_endpoint_resolved(target_path, synvero_core::SymlinkPolicy::Ignore)?;
         Ok(ep.init_marker(&id)?)
     }
 
     pub fn preview_job(&self, job_id: &str) -> Result<SyncPlan, EngineError> {
         let job = self.find_job(job_id)?;
-        let source_ep = synvero_storage::open_endpoint(&job.source.path, job.symlink_policy)?;
-        let target_ep = synvero_storage::open_endpoint(&job.target.path, job.symlink_policy)?;
+        let source_ep = crate::open_endpoint_resolved(&job.source.path, job.symlink_policy)?;
+        let target_ep = crate::open_endpoint_resolved(&job.target.path, job.symlink_policy)?;
         plan_with_endpoints(&job, source_ep.as_ref(), target_ep.as_ref(), &self.db)
     }
 
@@ -389,8 +389,8 @@ impl SynveroService {
         let target_lock = self.lock_for_target(&job.target.path);
         let _guard = target_lock.lock().unwrap();
 
-        let source_ep = synvero_storage::open_endpoint(&job.source.path, job.symlink_policy)?;
-        let target_ep = synvero_storage::open_endpoint(&job.target.path, job.symlink_policy)?;
+        let source_ep = crate::open_endpoint_resolved(&job.source.path, job.symlink_policy)?;
+        let target_ep = crate::open_endpoint_resolved(&job.target.path, job.symlink_policy)?;
 
         // Optional Wake-on-LAN if target is currently unreachable.
         if let Some(mac) = job.hooks.wol_mac.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -447,7 +447,7 @@ impl SynveroService {
                 }
                 let extra_lock = self.lock_for_target(&extra.path);
                 let _extra_guard = extra_lock.lock().unwrap();
-                let Ok(extra_ep) = synvero_storage::open_endpoint(&extra.path, job.symlink_policy)
+                let Ok(extra_ep) = crate::open_endpoint_resolved(&extra.path, job.symlink_policy)
                 else {
                     continue;
                 };

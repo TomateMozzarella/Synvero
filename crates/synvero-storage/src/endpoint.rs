@@ -75,6 +75,38 @@ pub trait Endpoint: Send + Sync {
         None
     }
 
+    /// Returns the direct local/SMB filesystem path for `relative_path` when supported,
+    /// allowing block-level delta synchronization for large existing files.
+    fn local_file_path(&self, _relative_path: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// If `relative_path` is a symbolic link, returns its raw link target path.
+    fn read_symlink(&self, _relative_path: &str) -> Result<Option<String>, StorageError> {
+        Ok(None)
+    }
+
+    /// Creates or replaces a symbolic link at `relative_path` pointing to `link_target`.
+    fn write_symlink(&self, relative_path: &str, _link_target: &str) -> Result<(), StorageError> {
+        Err(StorageError::Io {
+            path: relative_path.to_string(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "symlinks are not supported by this endpoint",
+            ),
+        })
+    }
+
+    /// Reads platform file permissions (POSIX mode bits on Unix, readonly flag on Windows).
+    fn read_permissions(&self, _relative_path: &str) -> Result<Option<u32>, StorageError> {
+        Ok(None)
+    }
+
+    /// Applies platform file permissions (POSIX mode bits on Unix, readonly flag on Windows).
+    fn write_permissions(&self, _relative_path: &str, _mode: u32) -> Result<(), StorageError> {
+        Ok(())
+    }
+
     /// Deletes a file at `relative_path` applying `policy` (Permanent, RecycleBin, or Versioning).
     fn delete_with_policy(
         &self,

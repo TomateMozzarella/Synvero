@@ -409,26 +409,33 @@ fn execute_single_item(
     match item.action {
         ActionKind::CopyToTarget | ActionKind::UpdateTarget => {
             let is_update = item.action == ActionKind::UpdateTarget;
-            let op = || -> Result<(u64, i64), StorageError> {
+            let op = || -> Result<(u64, u64, i64), StorageError> {
                 if is_update {
                     target_ep.archive_before_overwrite(&item.relative_path, &job.deletion_policy)?;
                 }
-                copy_between(source_ep, target_ep, &item.relative_path, limiter.cloned())
+                transfer_file_with_options(
+                    source_ep,
+                    target_ep,
+                    &item.relative_path,
+                    is_update,
+                    job,
+                    limiter.cloned(),
+                )
             };
             match run_with_retry(&job.transfer, op) {
-                Ok((bytes, modified_ms)) => {
+                Ok((bytes_written, file_size, modified_ms)) => {
                     let _ = db.upsert_baseline_entry(
                         &job.id,
                         &BaselineEntry {
                             relative_path: item.relative_path.clone(),
-                            size: bytes,
+                            size: file_size,
                             modified_ms,
                             hash: None,
                             synced_at_ms: now_ms,
                         },
                     );
                     let mut c = counters.lock().unwrap();
-                    c.bytes_transferred += bytes;
+                    c.bytes_transferred += bytes_written;
                     if is_update {
                         c.files_updated += 1;
                     } else {
@@ -460,26 +467,33 @@ fn execute_single_item(
         }
         ActionKind::CopyToSource | ActionKind::UpdateSource => {
             let is_update = item.action == ActionKind::UpdateSource;
-            let op = || -> Result<(u64, i64), StorageError> {
+            let op = || -> Result<(u64, u64, i64), StorageError> {
                 if is_update {
                     source_ep.archive_before_overwrite(&item.relative_path, &job.deletion_policy)?;
                 }
-                copy_between(target_ep, source_ep, &item.relative_path, limiter.cloned())
+                transfer_file_with_options(
+                    target_ep,
+                    source_ep,
+                    &item.relative_path,
+                    is_update,
+                    job,
+                    limiter.cloned(),
+                )
             };
             match run_with_retry(&job.transfer, op) {
-                Ok((bytes, modified_ms)) => {
+                Ok((bytes_written, file_size, modified_ms)) => {
                     let _ = db.upsert_baseline_entry(
                         &job.id,
                         &BaselineEntry {
                             relative_path: item.relative_path.clone(),
-                            size: bytes,
+                            size: file_size,
                             modified_ms,
                             hash: None,
                             synced_at_ms: now_ms,
                         },
                     );
                     let mut c = counters.lock().unwrap();
-                    c.bytes_transferred += bytes;
+                    c.bytes_transferred += bytes_written;
                     if is_update {
                         c.files_updated += 1;
                     } else {
@@ -644,6 +658,89 @@ pub(crate) fn copy_between(
     copy_between_to_path(from, to, relative_path, relative_path, limiter)
 }
 
+/// Transfers a single file with support for:
+/// 1. `SymlinkPolicy::CopyLink`: recreates symbolic links directly instead of copying target bytes.
+/// 2. Block-level BLAKE3 delta sync for existing local/SMB files >= 4 MiB when unthrottled.
+/// 3. `preserve_permissions`: propagates POSIX mode bits (Unix) or read-only flags (Windows).
+///
+/// Returns `(bytes_written_on_wire, final_file_size, modified_ms)`.
+fn transfer_file_with_options(
+    from: &dyn Endpoint,
+    to: &dyn Endpoint,
+    relative_path: &str,
+    is_update: bool,
+    job: &JobConfig,
+    limiter: Option<Arc<BandwidthLimiter>>,
+) -> Result<(u64, u64, i64), StorageError> {
+    if job.symlink_policy == synvero_core::SymlinkPolicy::CopyLink {
+        if let Some(link_target) = from.read_symlink(relative_path)? {
+            to.write_symlink(relative_path, &link_target)?;
+            return Ok((0, 0, Utc::now().timestamp_millis()));
+        }
+    }
+
+    if is_update && limiter.is_none() {
+        if let (Some(src_path), Some(dst_path)) = (
+            from.local_file_path(relative_path),
+            to.local_file_path(relative_path),
+        ) {
+            if let (Ok(src_meta), Ok(dst_meta)) = (
+                std::fs::symlink_metadata(&src_path),
+                std::fs::symlink_metadata(&dst_path),
+            ) {
+                if src_meta.is_file()
+                    && dst_meta.is_file()
+                    && src_meta.len() >= crate::delta::DELTA_MIN_FILE_BYTES
+                {
+                    match crate::delta::sync_file_delta(
+                        &src_path,
+                        &dst_path,
+                        crate::delta::DEFAULT_BLOCK_SIZE,
+                    ) {
+                        Ok(stats) => {
+                            tracing::debug!(
+                                path = %relative_path,
+                                total_blocks = stats.total_blocks,
+                                changed_blocks = stats.changed_blocks,
+                                bytes_written = stats.bytes_written,
+                                bytes_saved = stats.bytes_saved,
+                                "Block-level delta sync applied"
+                            );
+                            if job.preserve_permissions {
+                                if let Ok(Some(mode)) = from.read_permissions(relative_path) {
+                                    let _ = to.write_permissions(relative_path, mode);
+                                }
+                            }
+                            let modified_ms = src_meta
+                                .modified()
+                                .ok()
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map(|d| d.as_millis() as i64)
+                                .unwrap_or_else(|| Utc::now().timestamp_millis());
+                            return Ok((stats.bytes_written, src_meta.len(), modified_ms));
+                        }
+                        Err(err) => {
+                            tracing::debug!(
+                                path = %relative_path,
+                                error = %err,
+                                "Delta sync fallback to atomic full copy"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let (bytes, modified_ms) = copy_between(from, to, relative_path, limiter)?;
+    if job.preserve_permissions {
+        if let Ok(Some(mode)) = from.read_permissions(relative_path) {
+            let _ = to.write_permissions(relative_path, mode);
+        }
+    }
+    Ok((bytes, bytes, modified_ms))
+}
+
 fn is_retryable(err: &StorageError) -> bool {
     match err {
         StorageError::Io { source, .. } => {
@@ -759,5 +856,87 @@ mod tests {
         assert_eq!(res.run.files_copied, 20);
         assert_eq!(dst.get_file("docs/file_0.txt").unwrap(), b"payload-0");
         assert_eq!(db.load_baseline("job-test").unwrap().len(), 20);
+    }
+
+    #[test]
+    fn delta_sync_activates_automatically_for_large_local_updates() {
+        let src_dir = tempfile::tempdir().unwrap();
+        let dst_dir = tempfile::tempdir().unwrap();
+
+        let total_size = 5 * 1024 * 1024; // 5 MiB (> 4 MiB threshold)
+        let mut payload = vec![0x33u8; total_size];
+        let src_file = src_dir.path().join("disk.img");
+        let dst_file = dst_dir.path().join("disk.img");
+        std::fs::write(&dst_file, &payload).unwrap();
+
+        // Modify only 1 byte in block #2 (offset 2 MiB) and advance mtime
+        payload[2 * 1024 * 1024 + 42] = 0xAA;
+        std::fs::write(&src_file, &payload).unwrap();
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&src_file)
+            .unwrap()
+            .set_modified(future);
+
+        let src_ep = synvero_storage::LocalEndpoint::new(src_dir.path());
+        let dst_ep = synvero_storage::LocalEndpoint::new(dst_dir.path());
+        let db = StateDb::open_in_memory().unwrap();
+        let res = execute_with_endpoints(
+            &test_job(SyncMode::Update, false),
+            &src_ep,
+            &dst_ep,
+            &db,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(res.run.status, RunStatus::Succeeded);
+        assert_eq!(res.run.files_updated, 1);
+        // Only 1 changed 1 MiB block should have been written instead of all 5 MiB.
+        assert_eq!(res.run.bytes_transferred, 1024 * 1024);
+        assert_eq!(std::fs::read(&dst_file).unwrap(), payload);
+        let baseline = db.load_baseline("job-test").unwrap();
+        assert_eq!(baseline.get("disk.img").unwrap().size, total_size as u64);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copylink_and_permissions_preserved() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let src_dir = tempfile::tempdir().unwrap();
+        let dst_dir = tempfile::tempdir().unwrap();
+
+        let script = src_dir.path().join("run.sh");
+        std::fs::write(&script, b"#!/bin/sh\necho hi\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let link = src_dir.path().join("latest.sh");
+        std::os::unix::fs::symlink("run.sh", &link).unwrap();
+
+        let mut job = test_job(SyncMode::Update, false);
+        job.symlink_policy = synvero_core::SymlinkPolicy::CopyLink;
+        job.preserve_permissions = true;
+
+        let src_ep = synvero_storage::LocalEndpoint::new(src_dir.path())
+            .with_symlink_policy(synvero_core::SymlinkPolicy::CopyLink);
+        let dst_ep = synvero_storage::LocalEndpoint::new(dst_dir.path())
+            .with_symlink_policy(synvero_core::SymlinkPolicy::CopyLink);
+        let db = StateDb::open_in_memory().unwrap();
+
+        let res = execute_with_endpoints(&job, &src_ep, &dst_ep, &db, false).unwrap();
+        assert_eq!(res.run.status, RunStatus::Succeeded);
+
+        let dst_link = dst_dir.path().join("latest.sh");
+        assert!(std::fs::symlink_metadata(&dst_link).unwrap().file_type().is_symlink());
+        assert_eq!(
+            std::fs::read_link(&dst_link).unwrap().to_string_lossy(),
+            "run.sh"
+        );
+
+        let dst_script = dst_dir.path().join("run.sh");
+        let mode = std::fs::metadata(&dst_script).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
     }
 }

@@ -419,7 +419,7 @@ fn run_job_loop(
             .unwrap_or(true);
 
         if (pending_sync && debounce_elapsed && next_retry_at.is_none()) || retry_due {
-            let src_probe = match synvero_storage::open_endpoint(&job.source.path, job.symlink_policy)
+            let src_probe = match crate::open_endpoint_resolved(&job.source.path, job.symlink_policy)
             {
                 Ok(ep) => ep.probe(
                     job.source.expected_marker_id.as_deref(),
@@ -429,7 +429,7 @@ fn run_job_loop(
                     reason: e.to_string(),
                 },
             };
-            let dst_probe = match synvero_storage::open_endpoint(&job.target.path, job.symlink_policy)
+            let dst_probe = match crate::open_endpoint_resolved(&job.target.path, job.symlink_policy)
             {
                 Ok(ep) => ep.probe(
                     job.target.expected_marker_id.as_deref(),

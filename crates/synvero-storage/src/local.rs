@@ -273,7 +273,9 @@ impl Endpoint for LocalEndpoint {
             if self.symlink_policy == SymlinkPolicy::Ignore && dent.path_is_symlink() {
                 continue;
             }
-            if !dent.file_type().is_file() {
+            let is_copylink =
+                self.symlink_policy == SymlinkPolicy::CopyLink && dent.path_is_symlink();
+            if !is_copylink && !dent.file_type().is_file() {
                 continue;
             }
 
@@ -300,7 +302,14 @@ impl Endpoint for LocalEndpoint {
 
             let modified_ms = system_time_to_ms(meta.modified().unwrap_or(UNIX_EPOCH));
             let hash = if compute_hash {
-                Some(hash_file_blake3(dent.path())?)
+                if is_copylink {
+                    let link_target = fs::read_link(dent.path())
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    Some(blake3::hash(link_target.as_bytes()).to_hex().to_string())
+                } else {
+                    Some(hash_file_blake3(dent.path())?)
+                }
             } else {
                 None
             };
@@ -445,6 +454,131 @@ impl Endpoint for LocalEndpoint {
 
     fn available_space_bytes(&self) -> Option<u64> {
         query_available_space_bytes(&self.root)
+    }
+
+    fn local_file_path(&self, relative_path: &str) -> Option<PathBuf> {
+        self.resolve_relative(relative_path).ok()
+    }
+
+    fn read_symlink(&self, relative_path: &str) -> Result<Option<String>, StorageError> {
+        let full = self.resolve_relative(relative_path)?;
+        let meta = match fs::symlink_metadata(&full) {
+            Ok(m) => m,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => {
+                return Err(StorageError::Io {
+                    path: full.display().to_string(),
+                    source,
+                });
+            }
+        };
+        if !meta.file_type().is_symlink() {
+            return Ok(None);
+        }
+        let target = fs::read_link(&full).map_err(|source| StorageError::Io {
+            path: full.display().to_string(),
+            source,
+        })?;
+        Ok(Some(target.to_string_lossy().to_string()))
+    }
+
+    fn write_symlink(&self, relative_path: &str, link_target: &str) -> Result<(), StorageError> {
+        let target_path = self.resolve_relative(relative_path)?;
+        if let Some(parent) = target_path.parent() {
+            fs::create_dir_all(parent).map_err(|source| StorageError::Io {
+                path: parent.display().to_string(),
+                source,
+            })?;
+        }
+        if fs::symlink_metadata(&target_path).is_ok() {
+            let _ = fs::remove_file(&target_path).or_else(|_| fs::remove_dir(&target_path));
+        }
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(link_target, &target_path).map_err(|source| {
+                StorageError::Io {
+                    path: target_path.display().to_string(),
+                    source,
+                }
+            })?;
+        }
+
+        #[cfg(windows)]
+        {
+            let resolved_target = if Path::new(link_target).is_absolute() {
+                PathBuf::from(link_target)
+            } else {
+                target_path
+                    .parent()
+                    .unwrap_or(&self.root)
+                    .join(link_target)
+            };
+            let res = if resolved_target.is_dir() {
+                std::os::windows::fs::symlink_dir(link_target, &target_path)
+            } else {
+                std::os::windows::fs::symlink_file(link_target, &target_path)
+            };
+            res.map_err(|source| StorageError::Io {
+                path: target_path.display().to_string(),
+                source,
+            })?;
+        }
+
+        Ok(())
+    }
+
+    fn read_permissions(&self, relative_path: &str) -> Result<Option<u32>, StorageError> {
+        let full = self.resolve_relative(relative_path)?;
+        let meta = fs::metadata(&full).map_err(|source| StorageError::Io {
+            path: full.display().to_string(),
+            source,
+        })?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            Ok(Some(meta.permissions().mode()))
+        }
+
+        #[cfg(windows)]
+        {
+            let mode = if meta.permissions().readonly() {
+                0o444
+            } else {
+                0o666
+            };
+            Ok(Some(mode))
+        }
+    }
+
+    fn write_permissions(&self, relative_path: &str, mode: u32) -> Result<(), StorageError> {
+        let full = self.resolve_relative(relative_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&full, fs::Permissions::from_mode(mode)).map_err(|source| {
+                StorageError::Io {
+                    path: full.display().to_string(),
+                    source,
+                }
+            })?;
+        }
+        #[cfg(windows)]
+        {
+            let mut perms = fs::metadata(&full)
+                .map_err(|source| StorageError::Io {
+                    path: full.display().to_string(),
+                    source,
+                })?
+                .permissions();
+            perms.set_readonly((mode & 0o222) == 0);
+            fs::set_permissions(&full, perms).map_err(|source| StorageError::Io {
+                path: full.display().to_string(),
+                source,
+            })?;
+        }
+        Ok(())
     }
 }
 
