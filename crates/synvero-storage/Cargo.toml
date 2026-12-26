@@ -12,6 +12,7 @@ serde_json.workspace = true
 synvero-core.workspace = true
 thiserror.workspace = true
 trash.workspace = true
+ureq.workspace = true
 uuid.workspace = true
 walkdir.workspace = true
 

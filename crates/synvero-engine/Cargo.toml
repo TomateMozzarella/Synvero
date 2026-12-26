@@ -5,12 +5,14 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+blake3.workspace = true
 chrono.workspace = true
 directories.workspace = true
 lettre.workspace = true
 notify.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 synvero-core.workspace = true
 synvero-state.workspace = true
 synvero-storage.workspace = true

@@ -2,6 +2,20 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.0] - 2026-12-26
+
+### Added
+- **In-App Updater with SHA-256 Verification:** Click **Update now** directly in the update banner or Settings to download the latest GitHub release, verify its checksum against `SHA256SUMS.txt`, and run a silent Windows NSIS upgrade (`/S`) — or open the verified Portable archive.
+- **Native Daemon System Tray Icon & Windows `.exe` Icon:** `synvero-daemon.exe` now embeds the crisp Synvero logo (visible in Task Manager & Explorer) and owns a lightweight native Win32 System Tray icon (`Open Synvero`, `Pause / Resume Auto-Sync`, `Quit Daemon`) so Synvero stays visible in the notification area even when the UI window is closed (0 MB WebView2 RAM).
+- **Direct Daemon Autostart on Login:** OS login autostart is synced automatically on startup and boots directly into `synvero-daemon.exe` (~5 MB RAM) when background daemon mode is enabled.
+- **Remote Storage Endpoints (WebDAV & SFTP):** Sync directly to `webdav://`, `webdavs://`, `http(s)://` (Nextcloud/OwnCloud/NAS) and `sftp://user@host[:port]/path` (OpenSSH with strict `known_hosts` verification & `ssh-agent`) via the unified `synvero_storage::open_endpoint` factory.
+- **Block-Level Delta Sync (`synvero-engine::delta`):** Fixed-block BLAKE3 delta synchronization engine that writes only changed blocks for large container/VM/database files.
+- **Linux Packages & `systemd --user` Unit:** CI now builds and publishes native Linux `.deb` and portable `.tar.gz` archives alongside Windows Installer (`.exe`), Windows Portable (`.zip`), and `SHA256SUMS.txt`.
+
+### Improved & Fixed
+- **Uninstaller Branding & Single-Language Prompt:** Configured NSIS `MUI_UNICON` to use the Synvero logo for `uninstall.exe` and switched the data-deletion prompt to a direct `$LANGUAGE == 1031` check (100% single-language German or English).
+- **Clean GitHub Language Stats:** Added `.gitattributes` (`scripts/** linguist-vendored`) so GitHub's language bar reflects only Rust and TypeScript.
+
 ## [0.8.0] - 2026-12-26
 
 ### Added

@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod tray;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -54,6 +56,7 @@ fn main() {
 
     let started_at = Instant::now();
     let shutdown = Arc::new(AtomicBool::new(false));
+    tray::spawn_daemon_tray(Arc::clone(&runtime), Arc::clone(&shutdown));
     tracing::info!(pid, port, "synvero-daemon started headlessly");
 
     while !shutdown.load(Ordering::Relaxed) {

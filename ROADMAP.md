@@ -56,18 +56,23 @@ Synvero combines the best ideas from **FreeFileSync**, **PureSync**, and **Synct
 - **Filter Upgrades & Multi-Target Jobs:** Automatic `.synveroignore` support, `!pattern` negation exceptions, reusable filter presets (*Dev Projects*, *Windows Temp*, *Office Locks*), and optional *Additional Targets*.
 - **Help & About Modal + Windows 11 DWM Titlebar:** Sidebar Help & About modal with safe `open_external_url` GitHub links and instant startup DWM dark/light titlebar matching the exact Synvero background color.
 
-### v0.8.0 — Statistics, Custom Rules, Symlinks, Macros & Hardware Triggers (Current)
+### v0.8.0 — Statistics, Custom Rules, Symlinks, Macros & Hardware Triggers (Done)
 - **Statistics Dashboard:** Total transferred volume, success rate, 14-day daily volume chart, and per-job breakdown.
 - **Custom Sync Rules (`SyncMode::Custom`):** Fine-grained per-event action matrix (*source-only*, *target-only*, *source-newer*, *target-newer*, *deleted-on-source*, *deleted-on-target*).
 - **Symlink Controls & Path Macros:** `SymlinkPolicy` (`Ignore` / `Follow` / `CopyLink`) and `%USERPROFILE%`, `%DATE%`, `%TIME%`, `%COMPUTERNAME%` macro expansion.
 - **Native Hardware & System Triggers:** Sub-second Windows drive-arrival detection, App-Exit process trigger, and Pause-on-Battery guard.
 - **UX Polish:** Unified inline folder + file picker, automatic job naming, unified `h-10`/`text-sm` Wizard inputs, default-on background daemon controlled by a single toggle, blue Light-Mode tab pills, and single-language NSIS uninstall prompt.
 
+### v0.9.0 — In-App Updater, Daemon Tray & Icon, WebDAV/SFTP, Delta Sync & Linux Packages (Current)
+- **In-App Updater (SHA-256 Verified):** One-click *Update now* downloading from GitHub Releases, verifying `SHA256SUMS.txt`, and triggering silent NSIS upgrade (`/S`).
+- **Daemon Tray & Branding:** Native Win32 System Tray icon owned by `synvero-daemon.exe` (~5 MB RAM), embedded `icon.ico` via `winresource`, direct daemon login autostart, and Synvero logo on `uninstall.exe`.
+- **Remote Storage Endpoints:** Pure-Rust `WebDavEndpoint` (`webdavs://`) and OpenSSH-backed `SftpEndpoint` (`sftp://`) via `open_endpoint`.
+- **Block-Level Delta Sync:** Fixed-block BLAKE3 delta engine (`synvero-engine::delta`) for large files.
+- **Linux Packages:** Automated `.deb` & `.tar.gz` Linux releases with `packaging/linux/synvero-daemon.service` (`systemd --user`).
+
 ---
 
-## Upcoming Enhancements (v0.9.0 – v1.0.0+)
+## Road to v1.0.0 (Stable)
 
-- **Remote Storage Endpoints:** `SftpEndpoint` (SSH/key auth) and `WebDavEndpoint` (e.g., Nextcloud) plugged directly into the `synvero-storage::Endpoint` trait without modifying the core planner.
-- **Block-Level Delta Sync:** Transfer only changed blocks for very large files (VM images, VeraCrypt containers, large databases).
-- **Scale & Linux Desktop Packages:** Benchmarks and incremental scan optimizations for 500k–1M+ files, plus native Linux `.deb` / `AppImage` packages and `systemd` user service integration.
-- **Optional Windows Service + VSS (Volume Shadow Copy):** Opt-in Windows Service mode for copying persistently locked files (e.g., Outlook PST, live databases).
+- **Hardening & Stress Testing:** Large directory benchmarks (500k+ files), mid-transfer disconnect recovery, Two-Way conflict edge cases, and Windows long-path (`> 260 chars`) validation.
+- **Optional Post-1.0:** Windows Service + VSS (Volume Shadow Copy) for persistently locked Outlook PST / database files.

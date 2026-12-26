@@ -753,6 +753,10 @@ pub struct UpdateCheckResult {
     pub update_available: bool,
     pub release_url: String,
     pub release_notes: String,
+    #[serde(default)]
+    pub asset_name: Option<String>,
+    #[serde(default)]
+    pub download_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

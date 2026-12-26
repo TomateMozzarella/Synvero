@@ -265,7 +265,9 @@ export const translations = {
     symlinkCopy: "Copy as link",
     pauseOnBattery: "Pause automatic sync on battery power",
     appExitProcess: "Sync when app closes (optional, e.g. KeePass.exe)",
-    macrosHint: "Supports macros like %USERPROFILE%, %DATE%, %TIME%",
+    macrosHint: "Supports macros (%USERPROFILE%, %DATE%, %TIME%) and remote URLs (webdavs://, sftp://)",
+    updateNow: "Update now",
+    updatingNow: "Downloading & verifying...",
   },
   de: {
     appTagline: "Dateisync",
@@ -531,7 +533,9 @@ export const translations = {
     symlinkCopy: "Als Link kopieren",
     pauseOnBattery: "Auto-Sync im Akkubetrieb pausieren",
     appExitProcess: "Sync beim Schließen einer App (optional, z. B. KeePass.exe)",
-    macrosHint: "Unterstützt Makros wie %USERPROFILE%, %DATE%, %TIME%",
+    macrosHint: "Unterstützt Makros (%USERPROFILE%, %DATE%, %TIME%) und Remote-URLs (webdavs://, sftp://)",
+    updateNow: "Jetzt aktualisieren",
+    updatingNow: "Lade & prüfe...",
   },
 } as const;
 

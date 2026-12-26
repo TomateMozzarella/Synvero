@@ -57,7 +57,21 @@ export function SettingsView({
   const [gotifyTokenInput, setGotifyTokenInput] = useState("");
   const [smtpPassInput, setSmtpPassInput] = useState("");
   const [daemonStatus, setDaemonStatus] = useState<DaemonStatus | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleInstallUpdate = async () => {
+    setInstallingUpdate(true);
+    onBanner(null, null);
+    try {
+      const msg = await api.installUpdate();
+      onBanner(msg, null);
+    } catch (err) {
+      onBanner(null, String(err));
+    } finally {
+      setInstallingUpdate(false);
+    }
+  };
 
   const refreshDaemonStatus = async () => {
     try {
@@ -272,21 +286,32 @@ export function SettingsView({
               label={t.checkUpdatesStartup}
             />
             {updateInfo && (
-              <div className="flex items-center justify-between rounded-xl bg-slate-100/70 px-3.5 py-2.5 text-xs dark:bg-white/[0.04]">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-100/70 px-3.5 py-2.5 text-xs dark:bg-white/[0.04]">
                 <span>
                   {updateInfo.update_available
                     ? `${t.updateAvailable}: v${updateInfo.latest_version}`
                     : `${t.upToDate} (v${updateInfo.current_version})`}
                 </span>
                 {updateInfo.update_available && (
-                  <button
-                    type="button"
-                    onClick={() => void api.openExternalUrl(updateInfo.release_url)}
-                    className="inline-flex items-center gap-1 font-semibold text-sky-600 hover:underline dark:text-sky-400"
-                  >
-                    {t.downloadUpdate}
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={installingUpdate}
+                      onClick={() => void handleInstallUpdate()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {installingUpdate ? t.updatingNow : t.updateNow}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void api.openExternalUrl(updateInfo.release_url)}
+                      className="inline-flex items-center gap-1 font-semibold text-sky-600 hover:underline dark:text-sky-400"
+                    >
+                      {t.downloadUpdate}
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 )}
               </div>
             )}

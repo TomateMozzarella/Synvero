@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod daemon_client;
+pub mod delta;
 pub mod executor;
 pub mod hooks;
 pub mod notifications;

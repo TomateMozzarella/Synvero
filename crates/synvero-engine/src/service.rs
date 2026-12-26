@@ -101,16 +101,24 @@ impl SynveroService {
         let mut overviews = Vec::with_capacity(cfg.jobs.len());
 
         for job in cfg.jobs {
-            let source_ep = LocalEndpoint::new(&job.source.path);
-            let target_ep = LocalEndpoint::new(&job.target.path);
-            let source_probe = source_ep.probe(
-                job.source.expected_marker_id.as_deref(),
-                job.source.require_marker,
-            );
-            let target_probe = target_ep.probe(
-                job.target.expected_marker_id.as_deref(),
-                job.target.require_marker,
-            );
+            let source_probe = match synvero_storage::open_endpoint(&job.source.path, job.symlink_policy) {
+                Ok(ep) => ep.probe(
+                    job.source.expected_marker_id.as_deref(),
+                    job.source.require_marker,
+                ),
+                Err(e) => synvero_core::ProbeStatus::TargetUnavailable {
+                    reason: e.to_string(),
+                },
+            };
+            let target_probe = match synvero_storage::open_endpoint(&job.target.path, job.symlink_policy) {
+                Ok(ep) => ep.probe(
+                    job.target.expected_marker_id.as_deref(),
+                    job.target.require_marker,
+                ),
+                Err(e) => synvero_core::ProbeStatus::TargetUnavailable {
+                    reason: e.to_string(),
+                },
+            };
             let last_run = self.db.last_run_for_job(&job.id)?;
             let runtime = runtime_lookup(&job);
             let open_conflicts = self.db.count_conflicts_for_job(&job.id)?;
@@ -333,15 +341,15 @@ impl SynveroService {
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-        let ep = LocalEndpoint::new(target_path);
+        let ep = synvero_storage::open_endpoint(target_path, synvero_core::SymlinkPolicy::Ignore)?;
         Ok(ep.init_marker(&id)?)
     }
 
     pub fn preview_job(&self, job_id: &str) -> Result<SyncPlan, EngineError> {
         let job = self.find_job(job_id)?;
-        let source_ep = LocalEndpoint::new(&job.source.path);
-        let target_ep = LocalEndpoint::new(&job.target.path);
-        plan_with_endpoints(&job, &source_ep, &target_ep, &self.db)
+        let source_ep = synvero_storage::open_endpoint(&job.source.path, job.symlink_policy)?;
+        let target_ep = synvero_storage::open_endpoint(&job.target.path, job.symlink_policy)?;
+        plan_with_endpoints(&job, source_ep.as_ref(), target_ep.as_ref(), &self.db)
     }
 
     pub fn execute_job(
@@ -381,8 +389,8 @@ impl SynveroService {
         let target_lock = self.lock_for_target(&job.target.path);
         let _guard = target_lock.lock().unwrap();
 
-        let source_ep = LocalEndpoint::new(&job.source.path);
-        let target_ep = LocalEndpoint::new(&job.target.path);
+        let source_ep = synvero_storage::open_endpoint(&job.source.path, job.symlink_policy)?;
+        let target_ep = synvero_storage::open_endpoint(&job.target.path, job.symlink_policy)?;
 
         // Optional Wake-on-LAN if target is currently unreachable.
         if let Some(mac) = job.hooks.wol_mac.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -422,8 +430,8 @@ impl SynveroService {
 
         let mut result = crate::executor::execute_with_endpoints_filtered(
             &job,
-            &source_ep,
-            &target_ep,
+            source_ep.as_ref(),
+            target_ep.as_ref(),
             &self.db,
             allow_guarded_deletions,
             skip_paths,
@@ -439,14 +447,17 @@ impl SynveroService {
                 }
                 let extra_lock = self.lock_for_target(&extra.path);
                 let _extra_guard = extra_lock.lock().unwrap();
-                let extra_ep = LocalEndpoint::new(&extra.path);
+                let Ok(extra_ep) = synvero_storage::open_endpoint(&extra.path, job.symlink_policy)
+                else {
+                    continue;
+                };
                 let mut extra_job = job.clone();
                 extra_job.id = format!("{}::extra::{}", job.id, extra.path);
                 extra_job.target = extra.clone();
                 match crate::executor::execute_with_endpoints_filtered(
                     &extra_job,
-                    &source_ep,
-                    &extra_ep,
+                    source_ep.as_ref(),
+                    extra_ep.as_ref(),
                     &self.db,
                     allow_guarded_deletions,
                     skip_paths,

@@ -111,6 +111,7 @@ export default function App() {
   const [diagnostics, setDiagnostics] = useState<DiagnosticsSummary | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [bannerError, setBannerError] = useState<string | null>(null);
@@ -187,6 +188,20 @@ export default function App() {
       // Non-fatal if offline
     } finally {
       setCheckingUpdate(false);
+    }
+  }, []);
+
+  const handleInstallUpdate = useCallback(async () => {
+    setInstallingUpdate(true);
+    setBannerError(null);
+    setBannerInfo(null);
+    try {
+      const msg = await api.installUpdate();
+      setBannerInfo(msg);
+    } catch (err) {
+      setBannerError(String(err));
+    } finally {
+      setInstallingUpdate(false);
     }
   }, []);
 
@@ -471,18 +486,28 @@ export default function App() {
 
       <main className="no-scrollbar flex-1 overflow-y-auto px-8 py-6">
         {updateInfo?.update_available && (
-          <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-sky-200/80 bg-sky-50/80 px-4 py-2.5 text-xs text-sky-900 backdrop-blur-md dark:border-sky-400/20 dark:bg-sky-500/10 dark:text-sky-200">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-200/80 bg-sky-50/80 px-4 py-2.5 text-xs text-sky-900 backdrop-blur-md dark:border-sky-400/20 dark:bg-sky-500/10 dark:text-sky-200">
             <span>
               <strong>{t.updateAvailable}:</strong> Synvero v{updateInfo.latest_version}
             </span>
-            <button
-              type="button"
-              onClick={() => void api.openExternalUrl(updateInfo.release_url)}
-              className="inline-flex shrink-0 items-center gap-1 font-semibold text-sky-700 hover:underline dark:text-sky-300"
-            >
-              {t.downloadUpdate}
-              <ExternalLink className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                disabled={installingUpdate}
+                onClick={() => void handleInstallUpdate()}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1 font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
+              >
+                {installingUpdate ? t.updatingNow : t.updateNow}
+              </button>
+              <button
+                type="button"
+                onClick={() => void api.openExternalUrl(updateInfo.release_url)}
+                className="inline-flex shrink-0 items-center gap-1 font-semibold text-sky-700 hover:underline dark:text-sky-300"
+              >
+                {t.downloadUpdate}
+                <ExternalLink className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
 

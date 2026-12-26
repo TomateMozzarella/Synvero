@@ -1,3 +1,10 @@
+!ifdef MUI_ICON
+  !ifdef MUI_UNICON
+    !undef MUI_UNICON
+  !endif
+  !define MUI_UNICON "${MUI_ICON}"
+!endif
+
 !macro NSIS_HOOK_PREINSTALL
   ; Gracefully stop any running Synvero & background daemon instances before upgrading.
   nsExec::ExecToLog 'taskkill /IM synvero.exe /T'
@@ -23,16 +30,24 @@
   Sleep 300
 !macroend
 
-LangString UNINSTALL_DELETE_DATA ${LANG_ENGLISH} "Do you also want to delete Synvero application data (settings, sync jobs, database, and logs)?"
-LangString UNINSTALL_DELETE_DATA ${LANG_GERMAN} "Möchtest du auch alle Synvero-Anwendungsdaten (Einstellungen, Aufträge, Datenbank & Logs) löschen?"
-
 !macro NSIS_HOOK_POSTUNINSTALL
   ; Let the user choose whether to keep or remove Synvero settings, database, and logs.
   ; Skipped during silent upgrades (/S).
   IfSilent skip_data_prompt
-  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
-    "$(UNINSTALL_DELETE_DATA)" \
-    IDNO skip_data_prompt
+  StrCmp $LANGUAGE 1031 prompt_de prompt_en
+
+  prompt_de:
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
+      "Möchtest du auch alle Synvero-Anwendungsdaten (Einstellungen, Aufträge, Datenbank & Logs) löschen?" \
+      IDNO skip_data_prompt
+    Goto do_delete_data
+
+  prompt_en:
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
+      "Do you also want to delete Synvero application data (settings, sync jobs, database, and logs)?" \
+      IDNO skip_data_prompt
+
+  do_delete_data:
     RMDir /r "$APPDATA\Synvero"
     RMDir /r "$LOCALAPPDATA\Synvero"
     RMDir /r "$APPDATA\io.synvero.Synvero"

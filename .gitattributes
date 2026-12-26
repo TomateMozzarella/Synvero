@@ -1,0 +1,3 @@
+# Exclude developer screenshot/media helper scripts from GitHub's language bar.
+scripts/** linguist-vendored
+docs/media/** binary

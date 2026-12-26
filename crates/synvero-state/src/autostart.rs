@@ -15,8 +15,31 @@ pub enum AutostartError {
 /// - Windows: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Synvero`
 /// - Linux: `~/.config/autostart/synvero.desktop`
 pub fn sync_autostart(enabled: bool, minimized: bool) -> Result<(), AutostartError> {
-    let exe = env::current_exe().map_err(AutostartError::ExePath)?;
-    sync_autostart_for_exe(&exe, enabled, minimized)
+    sync_autostart_with_daemon(enabled, minimized, false)
+}
+
+/// Same as `sync_autostart`, but when `prefer_daemon` is true and a sibling
+/// `synvero-daemon` binary exists, registers the lightweight headless daemon directly.
+pub fn sync_autostart_with_daemon(
+    enabled: bool,
+    minimized: bool,
+    prefer_daemon: bool,
+) -> Result<(), AutostartError> {
+    let current = env::current_exe().map_err(AutostartError::ExePath)?;
+    if prefer_daemon {
+        if let Some(dir) = current.parent() {
+            let daemon_name = if cfg!(windows) {
+                "synvero-daemon.exe"
+            } else {
+                "synvero-daemon"
+            };
+            let candidate = dir.join(daemon_name);
+            if candidate.exists() {
+                return sync_autostart_for_exe(&candidate, enabled, false);
+            }
+        }
+    }
+    sync_autostart_for_exe(&current, enabled, minimized)
 }
 
 #[cfg(windows)]

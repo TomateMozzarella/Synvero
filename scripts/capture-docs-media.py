@@ -262,7 +262,7 @@ MOCK_INIT_SCRIPT = r"""
       switch (cmd) {
         case "get_app_info":
           return {
-            version: "0.8.0",
+            version: "0.9.0",
             portable_mode: false,
             config_path: "C:\\Users\\Alex\\AppData\\Roaming\\Synvero\\config.toml",
             data_dir: "C:\\Users\\Alex\\AppData\\Local\\Synvero",

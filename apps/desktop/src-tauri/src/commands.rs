@@ -124,9 +124,11 @@ pub fn update_preferences(
     prefs: AppPreferences,
 ) -> Result<AppPreferences, String> {
     apply_window_theme(&app, prefs.theme);
-    if let Err(err) =
-        synvero_state::sync_autostart(prefs.start_on_boot, prefs.start_minimized_to_tray)
-    {
+    if let Err(err) = synvero_state::sync_autostart_with_daemon(
+        prefs.start_on_boot,
+        prefs.start_minimized_to_tray,
+        prefs.use_background_daemon,
+    ) {
         tracing::warn!(error = %err, "Failed to update OS autostart entry");
     }
     let data_dir = state.service.paths().data_dir.clone();
@@ -373,9 +375,20 @@ pub fn get_diagnostics(state: State<'_, AppState>) -> DiagnosticsSummary {
 }
 
 #[tauri::command]
-pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
-    tokio::task::spawn_blocking(|| {
-        synvero_engine::updater::check_for_updates(env!("CARGO_PKG_VERSION"))
+pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
+    let portable = state.service.paths().portable_mode;
+    tokio::task::spawn_blocking(move || {
+        synvero_engine::updater::check_for_updates(env!("CARGO_PKG_VERSION"), portable)
+    })
+    .await
+    .map_err(|e| format!("task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn install_update(state: State<'_, AppState>) -> Result<String, String> {
+    let portable = state.service.paths().portable_mode;
+    tokio::task::spawn_blocking(move || {
+        synvero_engine::updater::download_and_install_update(env!("CARGO_PKG_VERSION"), portable)
     })
     .await
     .map_err(|e| format!("task join error: {e}"))?

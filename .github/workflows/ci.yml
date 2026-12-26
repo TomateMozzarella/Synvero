@@ -57,6 +57,25 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Build Linux release binaries & .deb package
+        run: |
+          VERSION=$(grep -m1 '^version = "' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          cargo build --release --locked -p synvero-cli -p synvero-daemon
+          npx --yes --prefix apps/desktop @tauri-apps/cli@^2 build --bundles deb --config '{"bundle":{"resources":{"../../../target/release/synvero-daemon":"synvero-daemon"}}}'
+          mkdir -p dist-linux
+          cp target/release/synvero target/release/synvero-daemon target/release/synvero-cli dist-linux/
+          cp packaging/linux/synvero-daemon.service LICENSE dist-linux/
+          tar -czf "Synvero-${VERSION}-linux-x64.tar.gz" -C dist-linux .
+
+      - name: Upload Linux packages (.deb + .tar.gz)
+        uses: actions/upload-artifact@v4
+        with:
+          name: synvero-linux-packages
+          path: |
+            target/release/bundle/deb/*.deb
+            Synvero-*-linux-x64.tar.gz
+          if-no-files-found: error
+
   windows-build:
     name: Windows Checks & Packages (.exe + Portable .zip)
     runs-on: windows-latest
@@ -148,6 +167,16 @@ jobs:
         with:
           name: synvero-windows-portable
           path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: synvero-linux-packages
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
 
       - name: Extract version & CHANGELOG notes and publish Release
         env:

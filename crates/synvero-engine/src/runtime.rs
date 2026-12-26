@@ -10,7 +10,6 @@ use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use synvero_core::{
     is_internal_artifact, JobConfig, RuntimeJobPhase, RuntimeJobSnapshot, TriggerConfig,
 };
-use synvero_storage::{Endpoint, LocalEndpoint};
 
 use crate::executor::EngineError;
 use crate::notifications::{dispatch_notification, NotificationEventKind};
@@ -420,16 +419,26 @@ fn run_job_loop(
             .unwrap_or(true);
 
         if (pending_sync && debounce_elapsed && next_retry_at.is_none()) || retry_due {
-            let source_ep = LocalEndpoint::new(&job.source.path);
-            let target_ep = LocalEndpoint::new(&job.target.path);
-            let src_probe = source_ep.probe(
-                job.source.expected_marker_id.as_deref(),
-                job.source.require_marker,
-            );
-            let dst_probe = target_ep.probe(
-                job.target.expected_marker_id.as_deref(),
-                job.target.require_marker,
-            );
+            let src_probe = match synvero_storage::open_endpoint(&job.source.path, job.symlink_policy)
+            {
+                Ok(ep) => ep.probe(
+                    job.source.expected_marker_id.as_deref(),
+                    job.source.require_marker,
+                ),
+                Err(e) => synvero_core::ProbeStatus::TargetUnavailable {
+                    reason: e.to_string(),
+                },
+            };
+            let dst_probe = match synvero_storage::open_endpoint(&job.target.path, job.symlink_policy)
+            {
+                Ok(ep) => ep.probe(
+                    job.target.expected_marker_id.as_deref(),
+                    job.target.require_marker,
+                ),
+                Err(e) => synvero_core::ProbeStatus::TargetUnavailable {
+                    reason: e.to_string(),
+                },
+            };
 
             if !src_probe.is_ready() || !dst_probe.is_ready() {
                 let reason = format!(

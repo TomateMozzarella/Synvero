@@ -58,6 +58,7 @@ export const api = {
     invoke<boolean>("set_runtime_paused", { paused }),
   getDiagnostics: () => invoke<DiagnosticsSummary>("get_diagnostics"),
   checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
+  installUpdate: () => invoke<string>("install_update"),
   getQuickFolders: () => invoke<QuickFolderEntry[]>("get_quick_folders"),
   listSubdirectories: (path: string) =>
     invoke<DirectoryEntry[]>("list_subdirectories", { path }),
