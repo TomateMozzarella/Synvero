@@ -312,10 +312,12 @@ mod win_tray {
                 return;
             }
 
-            // Load embedded icon resource #1 (written by build.rs via winresource).
+            // Load embedded icon resource #1 (MAKEINTRESOURCEW(1), written by build.rs via winresource).
+            #[allow(clippy::manual_dangling_ptr)]
+            let icon_resource_id = 1usize as *const u16;
             let h_icon = LoadImageW(
                 h_instance,
-                1usize as *const u16,
+                icon_resource_id,
                 IMAGE_ICON,
                 16,
                 16,
