@@ -375,6 +375,7 @@ fn mode_to_str(mode: SyncMode) -> &'static str {
         SyncMode::AddOnly => "add_only",
         SyncMode::Restore => "restore",
         SyncMode::TwoWay => "two_way",
+        SyncMode::Custom => "custom",
     }
 }
 
@@ -384,6 +385,7 @@ fn str_to_mode(s: &str) -> SyncMode {
         "add_only" => SyncMode::AddOnly,
         "restore" => SyncMode::Restore,
         "two_way" => SyncMode::TwoWay,
+        "custom" => SyncMode::Custom,
         _ => SyncMode::Update,
     }
 }

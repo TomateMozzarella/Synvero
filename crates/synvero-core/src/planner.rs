@@ -3,13 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::Utc;
 
 use crate::model::{
-    ActionKind, BaselineEntry, CompareMethod, ConflictKind, ConflictPolicy, FileEntry, JobConfig,
-    PlanItem, PlanSummary, SyncMode, SyncPlan,
+    ActionKind, BaselineEntry, CompareMethod, ConflictKind, ConflictPolicy, CustomAction,
+    FileEntry, JobConfig, PlanItem, PlanSummary, SyncMode, SyncPlan,
 };
 use crate::safety::evaluate_safety;
 
 /// Pure, I/O-free sync planner supporting one-way modes (`Update`, `Mirror`, `AddOnly`,
-/// `Restore`) and full 3-way bidirectional sync (`TwoWay`) using the SQLite baseline.
+/// `Restore`), full 3-way bidirectional sync (`TwoWay`), and user-defined `Custom` rules.
 pub fn build_plan(
     job: &JobConfig,
     source: &BTreeMap<String, FileEntry>,
@@ -125,6 +125,17 @@ pub fn build_plan(
                 &mut summary,
             );
         }
+        SyncMode::Custom => {
+            plan_custom(
+                job,
+                source,
+                target,
+                baseline,
+                tolerance_ms,
+                &mut items,
+                &mut summary,
+            );
+        }
     }
 
     if job.detect_renames {
@@ -133,7 +144,7 @@ pub fn build_plan(
 
     summary.total_actions = items.len() as u32;
     let total_reference_files = match job.mode {
-        SyncMode::TwoWay => source.len().max(target.len()),
+        SyncMode::TwoWay | SyncMode::Custom => source.len().max(target.len()),
         _ => target.len(),
     };
     let safety = evaluate_safety(
@@ -149,6 +160,198 @@ pub fn build_plan(
         items,
         summary,
         safety,
+    }
+}
+
+fn apply_custom_action(
+    rel_path: &str,
+    custom_action: CustomAction,
+    src: Option<&FileEntry>,
+    dst: Option<&FileEntry>,
+    reason: &str,
+    items: &mut Vec<PlanItem>,
+    summary: &mut PlanSummary,
+) {
+    match custom_action {
+        CustomAction::None => {
+            summary.unchanged_files += 1;
+        }
+        CustomAction::CopyToTarget => {
+            if let Some(s) = src {
+                let kind = if dst.is_some() {
+                    summary.files_to_update += 1;
+                    ActionKind::UpdateTarget
+                } else {
+                    summary.files_to_copy += 1;
+                    ActionKind::CopyToTarget
+                };
+                summary.bytes_to_transfer += s.size;
+                items.push(make_item(rel_path, kind, src, dst, None, reason));
+            }
+        }
+        CustomAction::CopyToSource => {
+            if let Some(d) = dst {
+                let kind = if src.is_some() {
+                    summary.files_to_update += 1;
+                    ActionKind::UpdateSource
+                } else {
+                    summary.files_to_copy += 1;
+                    ActionKind::CopyToSource
+                };
+                summary.bytes_to_transfer += d.size;
+                items.push(make_item(rel_path, kind, src, dst, None, reason));
+            }
+        }
+        CustomAction::DeleteTarget => {
+            if dst.is_some() {
+                summary.files_to_delete += 1;
+                items.push(make_item(
+                    rel_path,
+                    ActionKind::DeleteFromTarget,
+                    src,
+                    dst,
+                    None,
+                    reason,
+                ));
+            }
+        }
+        CustomAction::DeleteSource => {
+            if src.is_some() {
+                summary.files_to_delete += 1;
+                items.push(make_item(
+                    rel_path,
+                    ActionKind::DeleteFromSource,
+                    src,
+                    dst,
+                    None,
+                    reason,
+                ));
+            }
+        }
+        CustomAction::KeepBoth => {
+            if let Some(s) = src {
+                summary.files_to_update += 1;
+                summary.bytes_to_transfer += s.size;
+                items.push(make_item(
+                    rel_path,
+                    ActionKind::KeepBoth,
+                    src,
+                    dst,
+                    Some(ConflictKind::BothModified),
+                    reason,
+                ));
+            }
+        }
+        CustomAction::Conflict => {
+            summary.conflicts_detected += 1;
+            items.push(make_item(
+                rel_path,
+                ActionKind::Conflict,
+                src,
+                dst,
+                Some(ConflictKind::BothModified),
+                reason,
+            ));
+        }
+    }
+}
+
+fn plan_custom(
+    job: &JobConfig,
+    source: &BTreeMap<String, FileEntry>,
+    target: &BTreeMap<String, FileEntry>,
+    baseline: &BTreeMap<String, BaselineEntry>,
+    tolerance_ms: i64,
+    items: &mut Vec<PlanItem>,
+    summary: &mut PlanSummary,
+) {
+    let rules = job.custom_rules.clone().unwrap_or_default();
+    let mut all_paths = BTreeSet::new();
+    for k in source.keys() {
+        all_paths.insert(k.as_str());
+    }
+    for k in target.keys() {
+        all_paths.insert(k.as_str());
+    }
+
+    for rel_path in all_paths {
+        let src = source.get(rel_path);
+        let dst = target.get(rel_path);
+        let base = baseline.get(rel_path);
+        match (src, dst) {
+            (Some(s), None) => {
+                if base.is_some() {
+                    apply_custom_action(
+                        rel_path,
+                        rules.deleted_on_target,
+                        Some(s),
+                        None,
+                        "Custom rule: deleted on target",
+                        items,
+                        summary,
+                    );
+                } else {
+                    apply_custom_action(
+                        rel_path,
+                        rules.source_only,
+                        Some(s),
+                        None,
+                        "Custom rule: source only",
+                        items,
+                        summary,
+                    );
+                }
+            }
+            (None, Some(d)) => {
+                if base.is_some() {
+                    apply_custom_action(
+                        rel_path,
+                        rules.deleted_on_source,
+                        None,
+                        Some(d),
+                        "Custom rule: deleted on source",
+                        items,
+                        summary,
+                    );
+                } else {
+                    apply_custom_action(
+                        rel_path,
+                        rules.target_only,
+                        None,
+                        Some(d),
+                        "Custom rule: target only",
+                        items,
+                        summary,
+                    );
+                }
+            }
+            (Some(s), Some(d)) => {
+                if files_differ(s, d, job.compare_method, tolerance_ms).is_none() {
+                    summary.unchanged_files += 1;
+                } else if s.modified_ms >= d.modified_ms {
+                    apply_custom_action(
+                        rel_path,
+                        rules.source_newer,
+                        Some(s),
+                        Some(d),
+                        "Custom rule: source newer",
+                        items,
+                        summary,
+                    );
+                } else {
+                    apply_custom_action(
+                        rel_path,
+                        rules.target_newer,
+                        Some(s),
+                        Some(d),
+                        "Custom rule: target newer",
+                        items,
+                        summary,
+                    );
+                }
+            }
+            (None, None) => {}
+        }
     }
 }
 
@@ -685,7 +888,10 @@ mod tests {
             },
             extra_targets: Vec::new(),
             mode,
+            custom_rules: None,
             compare_method: CompareMethod::SizeAndTime,
+            symlink_policy: crate::model::SymlinkPolicy::Ignore,
+            preserve_permissions: false,
             filters: FilterConfig::default(),
             deletion_guard: DeletionGuardConfig::default(),
             deletion_policy: DeletionPolicy::default(),
@@ -697,9 +903,35 @@ mod tests {
             detect_renames: true,
             app_exit_process: None,
             trigger_on_resume: false,
+            pause_on_battery: false,
             timestamp_tolerance_secs: 2,
             enabled: true,
         }
+    }
+
+    #[test]
+    fn custom_rules_apply_per_event_actions() {
+        let mut job = sample_job(SyncMode::Custom);
+        job.custom_rules = Some(crate::model::CustomSyncRules {
+            source_only: CustomAction::CopyToTarget,
+            target_only: CustomAction::CopyToSource,
+            source_newer: CustomAction::CopyToTarget,
+            target_newer: CustomAction::KeepBoth,
+            deleted_on_source: CustomAction::DeleteTarget,
+            deleted_on_target: CustomAction::None,
+        });
+        let source = BTreeMap::from([entry("only_src.txt", 10, 1000)]);
+        let target = BTreeMap::from([entry("only_dst.txt", 20, 2000)]);
+        let plan = build_plan(&job, &source, &target, &BTreeMap::new());
+        assert_eq!(plan.summary.files_to_copy, 2);
+        assert!(plan
+            .items
+            .iter()
+            .any(|i| i.relative_path == "only_src.txt" && i.action == ActionKind::CopyToTarget));
+        assert!(plan
+            .items
+            .iter()
+            .any(|i| i.relative_path == "only_dst.txt" && i.action == ActionKind::CopyToSource));
     }
 
     fn entry(path: &str, size: u64, modified_ms: i64) -> (String, FileEntry) {

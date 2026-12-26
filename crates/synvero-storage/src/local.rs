@@ -6,8 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
 use synvero_core::{
-    is_internal_artifact, normalize_relative_path, DeletionPolicy, FileEntry, PathFilter,
-    ProbeStatus, DEFAULT_VERSIONS_DIR, TARGET_MARKER_FILENAME, TEMP_FILE_PREFIX,
+    expand_path_macros, is_internal_artifact, normalize_relative_path, DeletionPolicy, FileEntry,
+    PathFilter, ProbeStatus, SymlinkPolicy, DEFAULT_VERSIONS_DIR, TARGET_MARKER_FILENAME,
+    TEMP_FILE_PREFIX,
 };
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -17,13 +18,22 @@ use crate::endpoint::{Endpoint, StorageError, TargetMarker};
 #[derive(Debug, Clone)]
 pub struct LocalEndpoint {
     root: PathBuf,
+    symlink_policy: SymlinkPolicy,
 }
 
 impl LocalEndpoint {
     pub fn new(root: impl Into<PathBuf>) -> Self {
+        let raw = root.into();
+        let expanded = PathBuf::from(expand_path_macros(&raw.to_string_lossy()));
         Self {
-            root: normalize_root_path(root.into()),
+            root: normalize_root_path(expanded),
+            symlink_policy: SymlinkPolicy::Ignore,
         }
+    }
+
+    pub fn with_symlink_policy(mut self, policy: SymlinkPolicy) -> Self {
+        self.symlink_policy = policy;
+        self
     }
 
     pub fn root(&self) -> &Path {
@@ -244,7 +254,8 @@ impl Endpoint for LocalEndpoint {
             }
         }
 
-        for item in WalkDir::new(&self.root).follow_links(false) {
+        let follow = self.symlink_policy == SymlinkPolicy::Follow;
+        for item in WalkDir::new(&self.root).follow_links(follow) {
             let dent = item.map_err(|err| {
                 let path = err
                     .path()
@@ -259,6 +270,9 @@ impl Endpoint for LocalEndpoint {
                 }
             })?;
 
+            if self.symlink_policy == SymlinkPolicy::Ignore && dent.path_is_symlink() {
+                continue;
+            }
             if !dent.file_type().is_file() {
                 continue;
             }

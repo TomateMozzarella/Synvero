@@ -14,6 +14,66 @@ pub enum SyncMode {
     Restore,
     /// 3-way bidirectional sync using the SQLite baseline to propagate changes and deletions safely.
     TwoWay,
+    /// User-defined per-event action matrix (`JobConfig::custom_rules`).
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomAction {
+    #[default]
+    None,
+    CopyToTarget,
+    CopyToSource,
+    DeleteTarget,
+    DeleteSource,
+    KeepBoth,
+    Conflict,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct CustomSyncRules {
+    #[serde(default = "default_copy_to_target")]
+    pub source_only: CustomAction,
+    #[serde(default)]
+    pub target_only: CustomAction,
+    #[serde(default = "default_copy_to_target")]
+    pub source_newer: CustomAction,
+    #[serde(default)]
+    pub target_newer: CustomAction,
+    #[serde(default)]
+    pub deleted_on_source: CustomAction,
+    #[serde(default)]
+    pub deleted_on_target: CustomAction,
+}
+
+fn default_copy_to_target() -> CustomAction {
+    CustomAction::CopyToTarget
+}
+
+impl Default for CustomSyncRules {
+    fn default() -> Self {
+        Self {
+            source_only: CustomAction::CopyToTarget,
+            target_only: CustomAction::None,
+            source_newer: CustomAction::CopyToTarget,
+            target_newer: CustomAction::None,
+            deleted_on_source: CustomAction::None,
+            deleted_on_target: CustomAction::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SymlinkPolicy {
+    /// Ignore symbolic links during scan (safest default).
+    #[default]
+    Ignore,
+    /// Follow symbolic links and copy their target file contents.
+    Follow,
+    /// Copy symbolic links as links where supported.
+    CopyLink,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
@@ -215,8 +275,16 @@ pub struct JobConfig {
     #[serde(default)]
     pub extra_targets: Vec<EndpointConfig>,
     pub mode: SyncMode,
+    /// Optional custom per-event rules used when `mode == SyncMode::Custom`.
+    #[serde(default)]
+    pub custom_rules: Option<CustomSyncRules>,
     #[serde(default)]
     pub compare_method: CompareMethod,
+    #[serde(default)]
+    pub symlink_policy: SymlinkPolicy,
+    /// Preserve file permissions/read-only flags when copying.
+    #[serde(default)]
+    pub preserve_permissions: bool,
     #[serde(default)]
     pub filters: FilterConfig,
     #[serde(default)]
@@ -244,6 +312,9 @@ pub struct JobConfig {
     /// Trigger an automatic catch-up sync when the computer wakes from sleep/standby.
     #[serde(default)]
     pub trigger_on_resume: bool,
+    /// Defer automatic background runs while running on battery power.
+    #[serde(default)]
+    pub pause_on_battery: bool,
     /// Timestamp comparison tolerance in seconds (default 2s for FAT32/exFAT/SMB).
     #[serde(default = "default_timestamp_tolerance_secs")]
     pub timestamp_tolerance_secs: u32,
@@ -629,7 +700,7 @@ pub struct AppPreferences {
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
     /// Delegate background syncing to the standalone headless `synvero-daemon` process.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub use_background_daemon: bool,
     #[serde(default = "default_true")]
     pub desktop_toasts: bool,
@@ -655,7 +726,7 @@ impl Default for AppPreferences {
             start_on_boot: true,
             start_minimized_to_tray: true,
             close_to_tray: true,
-            use_background_daemon: false,
+            use_background_daemon: true,
             desktop_toasts: true,
             notification_events: NotificationEventsConfig::default(),
             ntfy: NtfyConfig::default(),
@@ -710,6 +781,8 @@ pub struct QuickFolderEntry {
 pub struct DirectoryEntry {
     pub name: String,
     pub path: String,
+    #[serde(default = "default_true")]
+    pub is_dir: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -772,6 +845,40 @@ pub struct DaemonStatus {
     pub uptime_secs: u64,
     pub active_jobs: u32,
     pub paused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DailyTransferStat {
+    pub date: String,
+    pub runs: u32,
+    pub files_synced: u32,
+    #[ts(type = "number")]
+    pub bytes_transferred: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct JobTransferStat {
+    pub job_id: String,
+    pub job_name: String,
+    pub total_runs: u32,
+    pub total_files: u32,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    pub error_runs: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct SyncStatistics {
+    pub total_runs: u32,
+    pub succeeded_runs: u32,
+    pub failed_runs: u32,
+    pub total_files_copied: u32,
+    pub total_files_updated: u32,
+    pub total_files_deleted: u32,
+    #[ts(type = "number")]
+    pub total_bytes_transferred: u64,
+    pub daily: Vec<DailyTransferStat>,
+    pub by_job: Vec<JobTransferStat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

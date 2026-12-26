@@ -57,7 +57,6 @@ export function SettingsView({
   const [gotifyTokenInput, setGotifyTokenInput] = useState("");
   const [smtpPassInput, setSmtpPassInput] = useState("");
   const [daemonStatus, setDaemonStatus] = useState<DaemonStatus | null>(null);
-  const [daemonBusy, setDaemonBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const refreshDaemonStatus = async () => {
@@ -73,21 +72,9 @@ export function SettingsView({
     void refreshDaemonStatus();
   }, [prefs.use_background_daemon]);
 
-  const handleToggleDaemonProcess = async () => {
-    setDaemonBusy(true);
-    onBanner(null, null);
-    try {
-      if (daemonStatus?.running) {
-        await api.stopDaemon();
-      } else {
-        await api.startDaemon();
-      }
-      await refreshDaemonStatus();
-    } catch (err) {
-      onBanner(null, String(err));
-    } finally {
-      setDaemonBusy(false);
-    }
+  const handleToggleDaemonPref = async (enabled: boolean) => {
+    await onUpdatePrefs({ ...prefs, use_background_daemon: enabled });
+    await refreshDaemonStatus();
   };
 
   const handleSaveSecret = async (key: string, value: string, clear: () => void) => {
@@ -239,36 +226,26 @@ export function SettingsView({
                 <Cpu className="h-3.5 w-3.5 text-sky-500" />
                 {t.daemonTitle}
               </div>
-              <div className="flex items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
+                  daemonStatus?.running
+                    ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    : "bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                }`}
+              >
                 <span
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
-                    daemonStatus?.running
-                      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                      : "bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    daemonStatus?.running ? "bg-emerald-500" : "bg-slate-400"
                   }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      daemonStatus?.running ? "bg-emerald-500" : "bg-slate-400"
-                    }`}
-                  />
-                  {daemonStatus?.running
-                    ? `${t.daemonRunning}${daemonStatus.pid ? ` (PID ${daemonStatus.pid})` : ""}`
-                    : t.daemonStopped}
-                </span>
-                <button
-                  type="button"
-                  disabled={daemonBusy}
-                  onClick={() => void handleToggleDaemonProcess()}
-                  className="glass-surface inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium hover:bg-white/90 disabled:opacity-40 dark:hover:bg-white/[0.1]"
-                >
-                  {daemonStatus?.running ? t.daemonStop : t.daemonStart}
-                </button>
-              </div>
+                />
+                {daemonStatus?.running
+                  ? `${t.daemonRunning}${daemonStatus.pid ? ` (PID ${daemonStatus.pid})` : ""}`
+                  : t.daemonStopped}
+              </span>
             </div>
             <Toggle
               checked={prefs.use_background_daemon}
-              onChange={(v) => void onUpdatePrefs({ ...prefs, use_background_daemon: v })}
+              onChange={(v) => void handleToggleDaemonPref(v)}
               label={t.useBackgroundDaemon}
               description={t.daemonHint}
             />

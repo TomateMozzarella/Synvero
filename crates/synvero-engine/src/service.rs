@@ -526,6 +526,73 @@ impl SynveroService {
         Ok(restored)
     }
 
+    pub fn get_statistics(&self) -> Result<synvero_core::SyncStatistics, EngineError> {
+        let runs = self.db.list_runs(None, 500)?;
+        let mut stats = synvero_core::SyncStatistics::default();
+        let mut daily_map: std::collections::BTreeMap<String, synvero_core::DailyTransferStat> =
+            std::collections::BTreeMap::new();
+        let mut job_map: HashMap<String, synvero_core::JobTransferStat> = HashMap::new();
+
+        for run in &runs {
+            stats.total_runs += 1;
+            if run.status == synvero_core::RunStatus::Succeeded {
+                stats.succeeded_runs += 1;
+            } else {
+                stats.failed_runs += 1;
+            }
+            stats.total_files_copied += run.files_copied;
+            stats.total_files_updated += run.files_updated;
+            stats.total_files_deleted += run.files_deleted;
+            stats.total_bytes_transferred = stats
+                .total_bytes_transferred
+                .saturating_add(run.bytes_transferred);
+
+            let files_in_run = run.files_copied + run.files_updated + run.files_deleted;
+            let date_key = chrono::DateTime::from_timestamp_millis(run.finished_at_ms)
+                .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
+                .unwrap_or_else(|| "unknown".to_string());
+            let day = daily_map.entry(date_key.clone()).or_insert_with(|| {
+                synvero_core::DailyTransferStat {
+                    date: date_key,
+                    runs: 0,
+                    files_synced: 0,
+                    bytes_transferred: 0,
+                }
+            });
+            day.runs += 1;
+            day.files_synced += files_in_run;
+            day.bytes_transferred = day.bytes_transferred.saturating_add(run.bytes_transferred);
+
+            let jstat = job_map.entry(run.job_id.clone()).or_insert_with(|| {
+                synvero_core::JobTransferStat {
+                    job_id: run.job_id.clone(),
+                    job_name: run.job_name.clone(),
+                    total_runs: 0,
+                    total_files: 0,
+                    total_bytes: 0,
+                    error_runs: 0,
+                }
+            });
+            jstat.total_runs += 1;
+            jstat.total_files += files_in_run;
+            jstat.total_bytes = jstat.total_bytes.saturating_add(run.bytes_transferred);
+            if run.status != synvero_core::RunStatus::Succeeded {
+                jstat.error_runs += 1;
+            }
+        }
+
+        let mut daily: Vec<_> = daily_map.into_values().collect();
+        if daily.len() > 14 {
+            daily = daily.split_off(daily.len() - 14);
+        }
+        let mut by_job: Vec<_> = job_map.into_values().collect();
+        by_job.sort_by_key(|a| std::cmp::Reverse(a.total_bytes));
+
+        stats.daily = daily;
+        stats.by_job = by_job;
+        Ok(stats)
+    }
+
     pub fn get_quick_folders(&self) -> Result<Vec<synvero_core::QuickFolderEntry>, EngineError> {
         let cfg = self.config_store.load()?;
         let mut recent = Vec::new();
@@ -683,7 +750,10 @@ mod tests {
                 },
                 extra_targets: Vec::new(),
                 mode: SyncMode::Mirror,
+                custom_rules: None,
                 compare_method: CompareMethod::ContentHash,
+                symlink_policy: synvero_core::SymlinkPolicy::Ignore,
+                preserve_permissions: false,
                 filters: FilterConfig::default(),
                 deletion_guard: DeletionGuardConfig::default(),
                 deletion_policy: DeletionPolicy::default(),
@@ -695,6 +765,7 @@ mod tests {
                 detect_renames: true,
                 app_exit_process: None,
                 trigger_on_resume: false,
+                pause_on_battery: false,
                 timestamp_tolerance_secs: 2,
                 enabled: true,
             })
@@ -746,7 +817,10 @@ mod tests {
                 },
                 extra_targets: Vec::new(),
                 mode: SyncMode::TwoWay,
+                custom_rules: None,
                 compare_method: CompareMethod::SizeAndTime,
+                symlink_policy: synvero_core::SymlinkPolicy::Ignore,
+                preserve_permissions: false,
                 filters: FilterConfig::default(),
                 deletion_guard: DeletionGuardConfig::default(),
                 deletion_policy: DeletionPolicy::default(),
@@ -758,6 +832,7 @@ mod tests {
                 detect_renames: true,
                 app_exit_process: None,
                 trigger_on_resume: false,
+                pause_on_battery: false,
                 timestamp_tolerance_secs: 2,
                 enabled: true,
             })

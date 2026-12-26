@@ -434,6 +434,11 @@ pub async fn undo_last_run(state: State<'_, AppState>, job_id: String) -> Result
 }
 
 #[tauri::command]
+pub fn get_statistics(state: State<'_, AppState>) -> Result<synvero_core::SyncStatistics, String> {
+    state.service.get_statistics().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn get_daemon_status(state: State<'_, AppState>) -> DaemonStatus {
     synvero_engine::daemon_client::query_daemon_status(&state.service.paths().data_dir)
 }

@@ -8,7 +8,6 @@ interface Props {
   onChange: (path: string) => void;
   placeholder: string;
   browseLabel: string;
-  pickFileLabel?: string;
   emptyDirLabel: string;
 }
 
@@ -29,11 +28,10 @@ export function InlineFolderPicker({
   onChange,
   placeholder,
   browseLabel,
-  pickFileLabel,
   emptyDirLabel,
 }: Props) {
   const [quickFolders, setQuickFolders] = useState<QuickFolderEntry[]>([]);
-  const [subdirs, setSubdirs] = useState<DirectoryEntry[]>([]);
+  const [entries, setEntries] = useState<DirectoryEntry[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -46,7 +44,7 @@ export function InlineFolderPicker({
   useEffect(() => {
     const trimmed = value.trim();
     if (!trimmed) {
-      setSubdirs([]);
+      setEntries([]);
       setLoadError(null);
       return;
     }
@@ -55,11 +53,11 @@ export function InlineFolderPicker({
     void api
       .listSubdirectories(trimmed)
       .then((list) => {
-        if (!cancelled) setSubdirs(list);
+        if (!cancelled) setEntries(list);
       })
       .catch((err) => {
         if (!cancelled) {
-          setSubdirs([]);
+          setEntries([]);
           setLoadError(String(err));
         }
       });
@@ -73,11 +71,6 @@ export function InlineFolderPicker({
     if (picked) onChange(picked);
   };
 
-  const handlePickFile = async () => {
-    const picked = await api.pickFile();
-    if (picked) onChange(picked);
-  };
-
   const up = parentPath(value);
 
   return (
@@ -87,14 +80,14 @@ export function InlineFolderPicker({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
-          className="h-10 flex-1 rounded-xl border border-slate-300 bg-white px-3.5 font-mono text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950"
+          className="h-10 flex-1 rounded-xl border border-slate-300/80 bg-white/80 px-3.5 font-mono text-sm outline-none focus:border-sky-500 dark:border-white/[0.1] dark:bg-white/[0.04]"
         />
         {up && (
           <button
             type="button"
             onClick={() => onChange(up)}
             title="Parent folder"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200/80 bg-white/70 text-slate-600 hover:bg-slate-100 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300 dark:hover:bg-white/[0.08]"
           >
             <ArrowUp className="h-4 w-4" />
           </button>
@@ -102,21 +95,11 @@ export function InlineFolderPicker({
         <button
           type="button"
           onClick={() => void handleSystemBrowse()}
-          className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-medium hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+          className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-slate-200/80 bg-white/80 px-3.5 text-sm font-medium hover:bg-slate-50 dark:border-white/[0.08] dark:bg-white/[0.05] dark:hover:bg-white/[0.1]"
         >
           <FolderOpen className="h-4 w-4 text-sky-500" />
           {browseLabel}
         </button>
-        {pickFileLabel && (
-          <button
-            type="button"
-            onClick={() => void handlePickFile()}
-            className="inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
-          >
-            <FileText className="h-4 w-4 text-sky-500" />
-            {pickFileLabel}
-          </button>
-        )}
       </div>
 
       {quickFolders.length > 0 && (
@@ -128,8 +111,8 @@ export function InlineFolderPicker({
               onClick={() => onChange(qf.path)}
               className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
                 value === qf.path
-                  ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
-                  : "border-slate-200 bg-slate-50/80 text-slate-700 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+                  ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300"
+                  : "border-slate-200/80 bg-slate-50/80 text-slate-700 hover:border-slate-300 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300"
               }`}
             >
               {qf.kind === "drive" ? (
@@ -145,28 +128,39 @@ export function InlineFolderPicker({
         </div>
       )}
 
-      <div className="thin-scroll h-36 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/70 p-2 dark:border-slate-800 dark:bg-slate-950/60">
+      <div className="thin-scroll h-40 overflow-y-auto rounded-xl border border-slate-200/80 bg-slate-50/70 p-2 dark:border-white/[0.08] dark:bg-white/[0.02]">
         {loadError ? (
           <div className="flex h-full items-center justify-center px-3 text-center text-xs text-slate-500">
             {loadError}
           </div>
-        ) : subdirs.length === 0 ? (
+        ) : entries.length === 0 ? (
           <div className="flex h-full items-center justify-center text-sm text-slate-400">
             {emptyDirLabel}
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-1.5">
-            {subdirs.map((d) => (
-              <button
-                key={d.path}
-                type="button"
-                onClick={() => onChange(d.path)}
-                className="flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-white hover:shadow-2xs dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                <Folder className="h-4 w-4 shrink-0 text-sky-500" />
-                <span className="truncate">{d.name}</span>
-              </button>
-            ))}
+            {entries.map((d) => {
+              const selected = value === d.path;
+              return (
+                <button
+                  key={d.path}
+                  type="button"
+                  onClick={() => onChange(d.path)}
+                  className={`flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition ${
+                    selected
+                      ? "bg-sky-500/15 font-medium text-sky-700 ring-1 ring-sky-500/50 dark:text-sky-300"
+                      : "text-slate-700 hover:bg-white hover:shadow-2xs dark:text-slate-200 dark:hover:bg-white/[0.06]"
+                  }`}
+                >
+                  {d.is_dir ? (
+                    <Folder className="h-4 w-4 shrink-0 text-sky-500" />
+                  ) : (
+                    <FileText className="h-4 w-4 shrink-0 text-slate-400 dark:text-slate-400" />
+                  )}
+                  <span className="truncate">{d.name}</span>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>

@@ -262,7 +262,7 @@ MOCK_INIT_SCRIPT = r"""
       switch (cmd) {
         case "get_app_info":
           return {
-            version: "0.7.0",
+            version: "0.8.0",
             portable_mode: false,
             config_path: "C:\\Users\\Alex\\AppData\\Roaming\\Synvero\\config.toml",
             data_dir: "C:\\Users\\Alex\\AppData\\Local\\Synvero",
@@ -272,8 +272,33 @@ MOCK_INIT_SCRIPT = r"""
           return {
             running: true,
             pid: 4812,
+            uptime_secs: 7420,
             paused: false,
             active_jobs: 3,
+          };
+        case "get_statistics":
+          return {
+            total_runs: 42,
+            succeeded_runs: 40,
+            failed_runs: 2,
+            total_files_copied: 1280,
+            total_files_updated: 640,
+            total_files_deleted: 45,
+            total_bytes_transferred: 8_420_000_000,
+            daily: [
+              { date: "2026-12-20", runs: 5, files_synced: 120, bytes_transferred: 620_000_000 },
+              { date: "2026-12-21", runs: 6, files_synced: 240, bytes_transferred: 1_150_000_000 },
+              { date: "2026-12-22", runs: 4, files_synced: 90, bytes_transferred: 410_000_000 },
+              { date: "2026-12-23", runs: 8, files_synced: 410, bytes_transferred: 2_300_000_000 },
+              { date: "2026-12-24", runs: 5, files_synced: 180, bytes_transferred: 980_000_000 },
+              { date: "2026-12-25", runs: 7, files_synced: 310, bytes_transferred: 1_540_000_000 },
+              { date: "2026-12-26", runs: 7, files_synced: 295, bytes_transferred: 1_420_000_000 },
+            ],
+            by_job: [
+              { job_id: "job-docs", job_name: "Documents → Home NAS", total_runs: 22, total_files: 920, total_bytes: 4_820_000_000, error_runs: 0 },
+              { job_id: "job-projects", job_name: "Projects ↔ Home NAS", total_runs: 14, total_files: 680, total_bytes: 2_450_000_000, error_runs: 1 },
+              { job_id: "job-photos", job_name: "Photos → USB Backup", total_runs: 6, total_files: 365, total_bytes: 1_150_000_000, error_runs: 1 },
+            ],
           };
         case "get_preferences":
           return prefs;
@@ -301,10 +326,10 @@ MOCK_INIT_SCRIPT = r"""
           };
         case "check_for_updates":
           return {
-            current_version: "0.7.0",
-            latest_version: "0.7.0",
+            current_version: "0.8.0",
+            latest_version: "0.8.0",
             update_available: false,
-            release_url: "https://github.com/TomateMozzarella/Synvero/releases/tag/v0.7.0",
+            release_url: "https://github.com/TomateMozzarella/Synvero/releases/tag/v0.8.0",
             release_notes: "",
           };
         case "list_conflicts":

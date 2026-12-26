@@ -2,6 +2,22 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.8.0] - 2026-12-26
+
+### Added
+- **Statistics Dashboard:** New sidebar *Statistics* view showing total transferred data, total runs, success rate, files synced, a 14-day daily transfer volume chart, and per-job volume breakdown.
+- **Custom Sync Rules (`SyncMode::Custom`):** Fine-grained per-event action matrix (*Only on source*, *Only on target*, *Source newer*, *Target newer*, *Deleted on source*, *Deleted on target*) configurable directly in the Job Wizard.
+- **Symlink Policy & Path Macros:** Choose whether to ignore, follow, or copy symbolic links (`SymlinkPolicy`), and use dynamic macros such as `%USERPROFILE%`, `%DATE%`, `%TIME%`, `%COMPUTERNAME%`, and environment variables in source/target paths.
+- **Native Hardware & System Triggers:** Sub-second Windows USB/drive arrival detection (`GetLogicalDrives`), optional **App-Exit Trigger** (e.g. sync automatically when `KeePass.exe` or `thunderbird.exe` closes), and **Pause on Battery** (`GetSystemPowerStatus` / Linux `power_supply`).
+
+### Improved & Fixed
+- **Unified Inline Folder & File Explorer:** Removed the separate *File* button; the inline explorer now displays both folders (click to enter) and files (click to select for single-file sync) directly in one clean view.
+- **Automatic Job Naming:** Suggests a job name (`Source → Target`) automatically as you pick paths while staying freely editable.
+- **Wizard Input Polish:** Standardized all Automation, Safety & Options, and Advanced inputs to comfortable `h-10` / `text-sm` sizing with calm surface tones matching the Dark & Light canvas.
+- **Background Daemon Enabled by Default:** `synvero-daemon` now runs by default for new installs; removed the redundant *Start/Stop Daemon* button so the toggle switch alone manages the daemon cleanly.
+- **Consistent Light-Mode Tab Pill:** Switched the active Light-Mode tab pill (`SegmentedTabs`) from black to Synvero Sky Blue (`sky-600`) to match buttons and Dark Mode.
+- **Single-Language NSIS Uninstall Prompt:** Replaced the bilingual uninstall dialog with proper NSIS `LangString` localization (English & German).
+
 ## [0.7.0] - 2026-12-26
 
 ### Added

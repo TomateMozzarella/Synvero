@@ -8,14 +8,18 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sliders,
   X,
 } from "lucide-react";
 import type {
   CompareMethod,
   ConflictPolicy,
+  CustomAction,
+  CustomSyncRules,
   DeletionPolicy,
   JobConfig,
   LanguagePreference,
+  SymlinkPolicy,
   SyncMode,
   TriggerConfig,
 } from "../lib/ipc.generated";
@@ -32,6 +36,33 @@ interface Props {
 }
 
 const DEFAULT_EXCLUDES = ["Thumbs.db", "desktop.ini", ".DS_Store", "~$*"];
+const DEFAULT_CUSTOM_RULES: CustomSyncRules = {
+  source_only: "copy_to_target",
+  target_only: "none",
+  source_newer: "copy_to_target",
+  target_newer: "none",
+  deleted_on_source: "none",
+  deleted_on_target: "none",
+};
+
+const FIELD_CLS =
+  "h-10 w-full rounded-xl border border-slate-300/80 bg-white/80 px-3.5 text-sm outline-none focus:border-sky-500 dark:border-white/[0.1] dark:bg-white/[0.04]";
+const TEXTAREA_CLS =
+  "w-full rounded-xl border border-slate-300/80 bg-white/80 p-3 font-mono text-sm outline-none focus:border-sky-500 dark:border-white/[0.1] dark:bg-white/[0.04]";
+
+function pathBasename(raw: string): string {
+  const cleaned = raw.trim().replace(/[\\/]+$/, "");
+  if (!cleaned) return "";
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? cleaned;
+}
+
+function suggestJobName(src: string, dst: string): string {
+  const s = pathBasename(src);
+  const d = pathBasename(dst);
+  if (s && d) return `${s} → ${d}`;
+  return s || d;
+}
 
 export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props) {
   const t = getTranslations(language);
@@ -42,19 +73,30 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
   const [error, setError] = useState<string | null>(null);
 
   const [name, setName] = useState(initialJob?.name ?? "");
+  const [nameManual, setNameManual] = useState(Boolean(initialJob?.name));
   const [sourcePath, setSourcePath] = useState(initialJob?.source.path ?? "");
   const [targetPath, setTargetPath] = useState(initialJob?.target.path ?? "");
   const [requireMarker, setRequireMarker] = useState(initialJob?.target.require_marker ?? true);
   const markerId = initialJob?.target.expected_marker_id ?? "";
   const [mode, setMode] = useState<SyncMode>(initialJob?.mode ?? "update");
+  const [customRules, setCustomRules] = useState<CustomSyncRules>(
+    initialJob?.custom_rules ?? DEFAULT_CUSTOM_RULES
+  );
   const [compareMethod, setCompareMethod] = useState<CompareMethod>(
     initialJob?.compare_method ?? "size_and_time"
+  );
+  const [symlinkPolicy, setSymlinkPolicy] = useState<SymlinkPolicy>(
+    initialJob?.symlink_policy ?? "ignore"
   );
   const [conflictPolicy, setConflictPolicy] = useState<ConflictPolicy>(
     initialJob?.conflict_policy ?? "manual"
   );
 
-  const initialTrigger = initialJob?.trigger ?? { kind: "realtime" as const, debounce_secs: 4, fallback_scan_minutes: 15 };
+  const initialTrigger = initialJob?.trigger ?? {
+    kind: "realtime" as const,
+    debounce_secs: 4,
+    fallback_scan_minutes: 15,
+  };
   const [triggerKind, setTriggerKind] = useState<"manual" | "realtime" | "interval" | "schedule">(
     initialTrigger.kind
   );
@@ -77,6 +119,8 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
     initialTrigger.kind === "schedule" ? initialTrigger.days_of_week : []
   );
   const [triggerOnResume, setTriggerOnResume] = useState(initialJob?.trigger_on_resume ?? false);
+  const [pauseOnBattery, setPauseOnBattery] = useState(initialJob?.pause_on_battery ?? false);
+  const [appExitProcess, setAppExitProcess] = useState(initialJob?.app_exit_process ?? "");
   const [detectRenames, setDetectRenames] = useState(initialJob?.detect_renames ?? true);
   const [minFreeSpaceMb, setMinFreeSpaceMb] = useState(initialJob?.min_free_space_mb ?? 100);
   const [wolMac, setWolMac] = useState(initialJob?.hooks?.wol_mac ?? "");
@@ -126,9 +170,24 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
 
   const steps = [t.stepFolders, t.stepMode, t.stepSafety];
 
+  const handleSourceChange = (nextPath: string) => {
+    setSourcePath(nextPath);
+    if (!nameManual) {
+      setName(suggestJobName(nextPath, targetPath));
+    }
+  };
+
+  const handleTargetChange = (nextPath: string) => {
+    setTargetPath(nextPath);
+    if (!nameManual) {
+      setName(suggestJobName(sourcePath, nextPath));
+    }
+  };
+
+  const effectiveName = name.trim() || suggestJobName(sourcePath, targetPath);
   const canAdvance =
     step !== 0 ||
-    (name.trim().length > 0 && sourcePath.trim().length > 0 && targetPath.trim().length > 0);
+    (effectiveName.length > 0 && sourcePath.trim().length > 0 && targetPath.trim().length > 0);
 
   const buildDeletionPolicy = (): DeletionPolicy => {
     if (policyType === "recycle_bin") return { policy: "recycle_bin" };
@@ -216,7 +275,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
       const bw = Number(bandwidthKbps) || 0;
       const job: JobConfig = {
         id: initialJob?.id ?? "",
-        name: name.trim(),
+        name: effectiveName,
         source: {
           path: sourcePath.trim(),
           expected_marker_id: null,
@@ -229,7 +288,10 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
         },
         extra_targets: extraTargets,
         mode,
+        custom_rules: mode === "custom" ? customRules : null,
         compare_method: compareMethod,
+        symlink_policy: symlinkPolicy,
+        preserve_permissions: initialJob?.preserve_permissions ?? false,
         filters: {
           include_globs: initialJob?.filters.include_globs ?? [],
           exclude_globs: excludeGlobs,
@@ -257,8 +319,9 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
         },
         min_free_space_mb: Math.max(0, Number(minFreeSpaceMb) || 0),
         detect_renames: detectRenames,
-        app_exit_process: initialJob?.app_exit_process ?? null,
+        app_exit_process: appExitProcess.trim() || null,
         trigger_on_resume: triggerOnResume,
+        pause_on_battery: pauseOnBattery,
         timestamp_tolerance_secs: initialJob?.timestamp_tolerance_secs ?? 2,
         enabled: initialJob?.enabled ?? true,
       };
@@ -279,6 +342,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
     ["two_way", t.modeTwoWay, t.modeTwoWayDesc, ArrowLeftRight],
     ["add_only", t.modeAddOnly, t.modeAddOnlyDesc, CopyPlus],
     ["restore", t.modeRestore, t.modeRestoreDesc, RotateCcw],
+    ["custom", t.modeCustom, t.modeCustomDesc, Sliders],
   ];
 
   return (
@@ -332,21 +396,24 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                 </label>
                 <input
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setNameManual(e.target.value.trim().length > 0);
+                  }}
                   placeholder="Documents → NAS"
-                  className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950"
+                  className={FIELD_CLS}
                 />
               </div>
 
-              <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
+              <div className="rounded-2xl border border-slate-200/80 p-4 dark:border-white/[0.08]">
                 <div className="mb-3 grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => setFolderTab("source")}
                     className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
                       folderTab === "source"
-                        ? "border-sky-500 bg-sky-50/70 dark:bg-sky-950/40"
-                        : "border-slate-200 dark:border-slate-800"
+                        ? "border-sky-500 bg-sky-50/70 dark:bg-sky-500/15"
+                        : "border-slate-200/80 dark:border-white/[0.08]"
                     }`}
                   >
                     <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
@@ -361,8 +428,8 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                     onClick={() => setFolderTab("target")}
                     className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
                       folderTab === "target"
-                        ? "border-sky-500 bg-sky-50/70 dark:bg-sky-950/40"
-                        : "border-slate-200 dark:border-slate-800"
+                        ? "border-sky-500 bg-sky-50/70 dark:bg-sky-500/15"
+                        : "border-slate-200/80 dark:border-white/[0.08]"
                     }`}
                   >
                     <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
@@ -377,25 +444,24 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                 {folderTab === "source" ? (
                   <InlineFolderPicker
                     value={sourcePath}
-                    onChange={setSourcePath}
+                    onChange={handleSourceChange}
                     placeholder="C:\Users\Name\Documents"
                     browseLabel={t.browse}
-                    pickFileLabel={t.pickFile}
                     emptyDirLabel={t.emptyDir}
                   />
                 ) : (
                   <InlineFolderPicker
                     value={targetPath}
-                    onChange={setTargetPath}
+                    onChange={handleTargetChange}
                     placeholder="\\NAS\Backup\Documents"
                     browseLabel={t.browse}
-                    pickFileLabel={t.pickFile}
                     emptyDirLabel={t.emptyDir}
                   />
                 )}
+                <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">{t.macrosHint}</p>
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/50">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 dark:border-white/[0.08] dark:bg-white/[0.03]">
                 <div className="flex items-start gap-3">
                   <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-sky-500" />
                   <div className="flex-1">
@@ -421,8 +487,8 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                     onClick={() => setMode(value)}
                     className={`rounded-xl border p-4 text-left transition ${
                       mode === value
-                        ? "border-sky-500 bg-sky-50/70 dark:bg-sky-950/40"
-                        : "border-slate-200 hover:border-slate-300 dark:border-slate-800"
+                        ? "border-sky-500 bg-sky-50/70 dark:bg-sky-500/15"
+                        : "border-slate-200/80 hover:border-slate-300 dark:border-white/[0.08]"
                     }`}
                   >
                     <Icon className="mb-2 h-5 w-5 text-sky-500" />
@@ -434,8 +500,52 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                 ))}
               </div>
 
+              {mode === "custom" && (
+                <div className="rounded-xl border border-slate-200/80 p-4 dark:border-white/[0.08]">
+                  <div className="mb-3 text-sm font-semibold text-slate-700 dark:text-slate-200">
+                    {t.customRulesTitle}
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {(
+                      [
+                        ["source_only", t.ruleSourceOnly],
+                        ["target_only", t.ruleTargetOnly],
+                        ["source_newer", t.ruleSourceNewer],
+                        ["target_newer", t.ruleTargetNewer],
+                        ["deleted_on_source", t.ruleDeletedSource],
+                        ["deleted_on_target", t.ruleDeletedTarget],
+                      ] as [keyof CustomSyncRules, string][]
+                    ).map(([field, label]) => (
+                      <div key={field}>
+                        <label className="mb-1.5 block text-xs font-medium text-slate-500 dark:text-slate-400">
+                          {label}
+                        </label>
+                        <select
+                          value={customRules[field]}
+                          onChange={(e) =>
+                            setCustomRules((prev) => ({
+                              ...prev,
+                              [field]: e.target.value as CustomAction,
+                            }))
+                          }
+                          className={FIELD_CLS}
+                        >
+                          <option value="none">{t.actNone}</option>
+                          <option value="copy_to_target">{t.actCopyTarget}</option>
+                          <option value="copy_to_source">{t.actCopySource}</option>
+                          <option value="delete_target">{t.actDeleteTarget}</option>
+                          <option value="delete_source">{t.actDeleteSource}</option>
+                          <option value="keep_both">{t.actKeepBoth}</option>
+                          <option value="conflict">{t.actConflict}</option>
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {mode === "two_way" && (
-                <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                <div className="rounded-xl border border-slate-200/80 p-4 dark:border-white/[0.08]">
                   <div className="mb-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200">
                     {t.conflictPolicyLabel}
                   </div>
@@ -453,10 +563,10 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                         key={val}
                         type="button"
                         onClick={() => setConflictPolicy(val)}
-                        className={`rounded-lg border px-3.5 py-2 text-sm font-medium ${
+                        className={`rounded-xl border px-3.5 py-2 text-sm font-medium ${
                           conflictPolicy === val
-                            ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
-                            : "border-slate-200 dark:border-slate-800"
+                            ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300"
+                            : "border-slate-200/80 dark:border-white/[0.08]"
                         }`}
                       >
                         {label}
@@ -466,7 +576,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                 </div>
               )}
 
-              <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+              <div className="rounded-xl border border-slate-200/80 p-4 dark:border-white/[0.08]">
                 <div className="mb-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200">
                   {t.triggerLabel}
                 </div>
@@ -483,10 +593,10 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                       key={val}
                       type="button"
                       onClick={() => setTriggerKind(val)}
-                      className={`rounded-lg border px-3 py-2.5 text-sm font-medium ${
+                      className={`rounded-xl border px-3 py-2.5 text-sm font-medium ${
                         triggerKind === val
-                          ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
-                          : "border-slate-200 dark:border-slate-800"
+                          ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300"
+                          : "border-slate-200/80 dark:border-white/[0.08]"
                       }`}
                     >
                       {label}
@@ -494,20 +604,22 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                   ))}
                 </div>
                 {triggerKind === "realtime" && (
-                  <div className="mt-3 grid grid-cols-2 gap-3">
+                  <div className="mt-4 grid grid-cols-2 gap-3">
                     <div>
-                      <label className="mb-1 block text-xs text-slate-500">{t.debounceSecs}</label>
+                      <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
+                        {t.debounceSecs}
+                      </label>
                       <input
                         type="number"
                         min={1}
                         max={300}
                         value={debounceSecs}
                         onChange={(e) => setDebounceSecs(Number(e.target.value))}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className={FIELD_CLS}
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs text-slate-500">
+                      <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
                         {t.fallbackMinutes}
                       </label>
                       <input
@@ -516,38 +628,44 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                         max={1440}
                         value={fallbackMinutes}
                         onChange={(e) => setFallbackMinutes(Number(e.target.value))}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className={FIELD_CLS}
                       />
                     </div>
                   </div>
                 )}
                 {triggerKind === "interval" && (
-                  <div className="mt-3">
-                    <label className="mb-1 block text-xs text-slate-500">{t.everyMinutes}</label>
+                  <div className="mt-4">
+                    <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
+                      {t.everyMinutes}
+                    </label>
                     <input
                       type="number"
                       min={1}
                       max={10080}
                       value={everyMinutes}
                       onChange={(e) => setEveryMinutes(Number(e.target.value))}
-                      className="w-36 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className={`${FIELD_CLS} max-w-44`}
                     />
                   </div>
                 )}
                 {triggerKind === "schedule" && (
-                  <div className="mt-3 space-y-2.5">
+                  <div className="mt-4 space-y-3">
                     <div>
-                      <label className="mb-1 block text-xs text-slate-500">{t.scheduleTime}</label>
+                      <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
+                        {t.scheduleTime}
+                      </label>
                       <input
                         type="time"
                         value={scheduleTime}
                         onChange={(e) => setScheduleTime(e.target.value)}
-                        className="w-36 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className={`${FIELD_CLS} max-w-44`}
                       />
                     </div>
                     <div>
-                      <div className="mb-1 text-xs text-slate-500">{t.scheduleWeekdays}</div>
-                      <div className="flex flex-wrap gap-1.5">
+                      <div className="mb-1.5 text-sm text-slate-600 dark:text-slate-300">
+                        {t.scheduleWeekdays}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
                         {(language === "de"
                           ? ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
                           : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -565,10 +683,10 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                                     : [...prev, dayNum].sort()
                                 )
                               }
-                              className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                              className={`h-9 rounded-xl border px-3.5 text-sm font-medium transition ${
                                 active
-                                  ? "border-sky-500 bg-sky-500 text-white"
-                                  : "border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-300"
+                                  ? "border-sky-500 bg-sky-600 text-white"
+                                  : "border-slate-200/80 bg-white/60 text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300"
                               }`}
                             >
                               {dayLabel}
@@ -579,23 +697,41 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                     </div>
                   </div>
                 )}
-                {triggerKind !== "manual" && (
-                  <div className="mt-3 border-t border-slate-100 pt-3 dark:border-slate-800">
-                    <Toggle
-                      checked={triggerOnResume}
-                      onChange={setTriggerOnResume}
-                      label={t.triggerOnResume}
+                <div className="mt-4 space-y-3 border-t border-slate-200/70 pt-4 dark:border-white/[0.08]">
+                  {triggerKind !== "manual" && (
+                    <>
+                      <Toggle
+                        checked={triggerOnResume}
+                        onChange={setTriggerOnResume}
+                        label={t.triggerOnResume}
+                      />
+                      <Toggle
+                        checked={pauseOnBattery}
+                        onChange={setPauseOnBattery}
+                        label={t.pauseOnBattery}
+                      />
+                    </>
+                  )}
+                  <div>
+                    <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
+                      {t.appExitProcess}
+                    </label>
+                    <input
+                      value={appExitProcess}
+                      onChange={(e) => setAppExitProcess(e.target.value)}
+                      placeholder="KeePass.exe"
+                      className={`${FIELD_CLS} font-mono`}
                     />
                   </div>
-                )}
+                </div>
               </div>
             </div>
           )}
 
           {step === 2 && (
             <div className="space-y-4">
-              <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
-                <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+              <div className="rounded-xl border border-slate-200/80 p-4 dark:border-white/[0.08]">
+                <div className="mb-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200">
                   {t.deletionPolicy}
                 </div>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -611,10 +747,10 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                       key={val}
                       type="button"
                       onClick={() => setPolicyType(val)}
-                      className={`rounded-lg border px-2.5 py-2 text-xs font-medium ${
+                      className={`h-10 rounded-xl border px-3 text-sm font-medium ${
                         policyType === val
-                          ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
-                          : "border-slate-200 dark:border-slate-800"
+                          ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300"
+                          : "border-slate-200/80 dark:border-white/[0.08]"
                       }`}
                     >
                       {label}
@@ -622,47 +758,53 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                   ))}
                 </div>
                 {policyType === "versioning" && (
-                  <div className="mt-3 grid grid-cols-2 gap-3">
+                  <div className="mt-4 grid grid-cols-2 gap-3">
                     <div>
-                      <label className="mb-1 block text-xs text-slate-500">{t.maxVersions}</label>
+                      <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
+                        {t.maxVersions}
+                      </label>
                       <input
                         type="number"
                         min={1}
                         max={100}
                         value={maxVersions}
                         onChange={(e) => setMaxVersions(Number(e.target.value))}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className={FIELD_CLS}
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs text-slate-500">{t.maxAgeDays}</label>
+                      <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
+                        {t.maxAgeDays}
+                      </label>
                       <input
                         type="number"
                         min={0}
                         max={3650}
                         value={maxAgeDays}
                         onChange={(e) => setMaxAgeDays(Number(e.target.value))}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className={FIELD_CLS}
                       />
                     </div>
                   </div>
                 )}
                 {policyType === "staggered_versioning" && (
-                  <div className="mt-3">
-                    <label className="mb-1 block text-xs text-slate-500">{t.maxAgeDays}</label>
+                  <div className="mt-4">
+                    <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
+                      {t.maxAgeDays}
+                    </label>
                     <input
                       type="number"
                       min={0}
                       max={3650}
                       value={maxAgeDays}
                       onChange={(e) => setMaxAgeDays(Number(e.target.value))}
-                      className="w-40 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className={`${FIELD_CLS} max-w-44`}
                     />
                   </div>
                 )}
               </div>
 
-              <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+              <div className="rounded-xl border border-slate-200/80 p-4 dark:border-white/[0.08]">
                 <Toggle
                   checked={guardEnabled}
                   onChange={setGuardEnabled}
@@ -670,9 +812,9 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                   description={t.deletionGuardHint}
                 />
                 {guardEnabled && (
-                  <div className="mt-3 grid grid-cols-2 gap-3">
+                  <div className="mt-4 grid grid-cols-2 gap-3">
                     <div>
-                      <label className="mb-1 block text-xs text-slate-500">
+                      <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
                         {t.maxDeleteCount}
                       </label>
                       <input
@@ -680,11 +822,11 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                         min={1}
                         value={maxDeleteCount}
                         onChange={(e) => setMaxDeleteCount(Number(e.target.value))}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className={FIELD_CLS}
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs text-slate-500">
+                      <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
                         {t.maxDeletePercent}
                       </label>
                       <input
@@ -693,18 +835,18 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                         max={100}
                         value={maxDeletePercent}
                         onChange={(e) => setMaxDeletePercent(Number(e.target.value))}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className={FIELD_CLS}
                       />
                     </div>
                   </div>
                 )}
               </div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800">
+              <div className="rounded-xl border border-slate-200/80 dark:border-white/[0.08]">
                 <button
                   type="button"
                   onClick={() => setShowAdvanced(!showAdvanced)}
-                  className="flex w-full items-center justify-between px-4 py-3 text-xs font-semibold text-slate-600 dark:text-slate-300"
+                  className="flex w-full items-center justify-between px-4 py-3.5 text-sm font-semibold text-slate-700 dark:text-slate-200"
                 >
                   <span>{t.advancedOptions}</span>
                   {showAdvanced ? (
@@ -714,15 +856,15 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                   )}
                 </button>
                 {showAdvanced && (
-                  <div className="space-y-3 border-t border-slate-100 p-4 dark:border-slate-800">
+                  <div className="space-y-4 border-t border-slate-200/70 p-4 dark:border-white/[0.08]">
                     <div className="flex gap-2">
                       <button
                         type="button"
                         onClick={() => setCompareMethod("size_and_time")}
-                        className={`flex-1 rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                        className={`h-10 flex-1 rounded-xl border px-3 text-sm font-medium ${
                           compareMethod === "size_and_time"
-                            ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
-                            : "border-slate-200 dark:border-slate-800"
+                            ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300"
+                            : "border-slate-200/80 dark:border-white/[0.08]"
                         }`}
                       >
                         {t.compareSizeTime}
@@ -730,30 +872,60 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                       <button
                         type="button"
                         onClick={() => setCompareMethod("content_hash")}
-                        className={`flex-1 rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                        className={`h-10 flex-1 rounded-xl border px-3 text-sm font-medium ${
                           compareMethod === "content_hash"
-                            ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
-                            : "border-slate-200 dark:border-slate-800"
+                            ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300"
+                            : "border-slate-200/80 dark:border-white/[0.08]"
                         }`}
                       >
                         {t.compareHash}
                       </button>
                     </div>
 
+                    <div>
+                      <div className="mb-1.5 text-sm text-slate-600 dark:text-slate-300">
+                        {t.symlinkPolicy}
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(
+                          [
+                            ["ignore", t.symlinkIgnore],
+                            ["follow", t.symlinkFollow],
+                            ["copy_link", t.symlinkCopy],
+                          ] as [SymlinkPolicy, string][]
+                        ).map(([val, label]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => setSymlinkPolicy(val)}
+                            className={`h-10 rounded-xl border px-3 text-sm font-medium ${
+                              symlinkPolicy === val
+                                ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300"
+                                : "border-slate-200/80 dark:border-white/[0.08]"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-3 gap-3">
                       <div>
-                        <label className="mb-1 block text-xs text-slate-500">{t.concurrency}</label>
+                        <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
+                          {t.concurrency}
+                        </label>
                         <input
                           type="number"
                           min={1}
                           max={16}
                           value={concurrency}
                           onChange={(e) => setConcurrency(Number(e.target.value))}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className={FIELD_CLS}
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-xs text-slate-500">
+                        <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
                           {t.bandwidthLimit}
                         </label>
                         <input
@@ -761,18 +933,20 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                           min={0}
                           value={bandwidthKbps}
                           onChange={(e) => setBandwidthKbps(Number(e.target.value))}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className={FIELD_CLS}
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-xs text-slate-500">{t.maxRetries}</label>
+                        <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
+                          {t.maxRetries}
+                        </label>
                         <input
                           type="number"
                           min={0}
                           max={10}
                           value={maxRetries}
                           onChange={(e) => setMaxRetries(Number(e.target.value))}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className={FIELD_CLS}
                         />
                       </div>
                     </div>
@@ -785,7 +959,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
 
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="mb-1 block text-xs text-slate-500">
+                        <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
                           {t.minFreeSpaceMb}
                         </label>
                         <input
@@ -793,73 +967,93 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                           min={0}
                           value={minFreeSpaceMb}
                           onChange={(e) => setMinFreeSpaceMb(Number(e.target.value))}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className={FIELD_CLS}
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-xs text-slate-500">{t.wolMac}</label>
+                        <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
+                          {t.wolMac}
+                        </label>
                         <input
                           value={wolMac}
                           onChange={(e) => setWolMac(e.target.value)}
                           placeholder="AA:BB:CC:DD:EE:FF"
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className={`${FIELD_CLS} font-mono`}
                         />
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                       <div>
-                        <label className="mb-1 block text-xs text-slate-500">{t.preSyncCmd}</label>
+                        <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
+                          {t.preSyncCmd}
+                        </label>
                         <input
                           value={preSyncCmd}
                           onChange={(e) => setPreSyncCmd(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className={`${FIELD_CLS} font-mono`}
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-xs text-slate-500">{t.postSyncCmd}</label>
+                        <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
+                          {t.postSyncCmd}
+                        </label>
                         <input
                           value={postSyncCmd}
                           onChange={(e) => setPostSyncCmd(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className={`${FIELD_CLS} font-mono`}
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-xs text-slate-500">{t.onErrorCmd}</label>
+                        <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
+                          {t.onErrorCmd}
+                        </label>
                         <input
                           value={onErrorCmd}
                           onChange={(e) => setOnErrorCmd(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className={`${FIELD_CLS} font-mono`}
                         />
                       </div>
                     </div>
 
                     <div>
-                      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-                        <label className="text-xs text-slate-500">{t.excludeGlobs}</label>
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-sm text-slate-600 dark:text-slate-300">
+                          {t.excludeGlobs}
+                        </label>
                         <div className="flex flex-wrap gap-1.5">
                           <button
                             type="button"
                             onClick={() =>
-                              applyFilterPreset(["node_modules/**", "target/**", ".git/**", "dist/**"])
+                              applyFilterPreset([
+                                "node_modules/**",
+                                "target/**",
+                                ".git/**",
+                                "dist/**",
+                              ])
                             }
-                            className="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                            className="rounded-lg border border-slate-200/80 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-white/[0.1] dark:text-slate-300 dark:hover:bg-white/[0.06]"
                           >
                             + {t.presetDev}
                           </button>
                           <button
                             type="button"
                             onClick={() =>
-                              applyFilterPreset(["Thumbs.db", "desktop.ini", "*.tmp", "$RECYCLE.BIN/**"])
+                              applyFilterPreset([
+                                "Thumbs.db",
+                                "desktop.ini",
+                                "*.tmp",
+                                "$RECYCLE.BIN/**",
+                              ])
                             }
-                            className="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                            className="rounded-lg border border-slate-200/80 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-white/[0.1] dark:text-slate-300 dark:hover:bg-white/[0.06]"
                           >
                             + {t.presetWindows}
                           </button>
                           <button
                             type="button"
                             onClick={() => applyFilterPreset(["~$*", "*.lck", "*.lock"])}
-                            className="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                            className="rounded-lg border border-slate-200/80 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-white/[0.1] dark:text-slate-300 dark:hover:bg-white/[0.06]"
                           >
                             + {t.presetOffice}
                           </button>
@@ -869,18 +1063,20 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                         rows={3}
                         value={excludesText}
                         onChange={(e) => setExcludesText(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 bg-white p-2 font-mono text-xs outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950"
+                        className={TEXTAREA_CLS}
                       />
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-xs text-slate-500">{t.extraTargets}</label>
+                      <label className="mb-1.5 block text-sm text-slate-600 dark:text-slate-300">
+                        {t.extraTargets}
+                      </label>
                       <textarea
                         rows={2}
                         value={extraTargetsText}
                         onChange={(e) => setExtraTargetsText(e.target.value)}
                         placeholder="E:\SecondaryBackup\Documents"
-                        className="w-full rounded-lg border border-slate-300 bg-white p-2 font-mono text-xs outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950"
+                        className={TEXTAREA_CLS}
                       />
                     </div>
                   </div>

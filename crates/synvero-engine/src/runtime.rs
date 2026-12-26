@@ -118,7 +118,11 @@ impl RuntimeManager {
 
         let mut handles = self.workers.lock().unwrap();
         for job in jobs {
-            if !job.enabled || matches!(job.trigger, TriggerConfig::Manual) {
+            let has_app_exit = job
+                .app_exit_process
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty());
+            if !job.enabled || (matches!(job.trigger, TriggerConfig::Manual) && !has_app_exit) {
                 continue;
             }
             let stop = Arc::new(AtomicBool::new(false));
@@ -148,6 +152,98 @@ impl RuntimeManager {
 impl Drop for RuntimeManager {
     fn drop(&mut self) {
         self.stop_all();
+    }
+}
+
+#[cfg(windows)]
+fn is_on_battery() -> bool {
+    #[repr(C)]
+    struct SystemPowerStatus {
+        ac_line_status: u8,
+        battery_flag: u8,
+        battery_life_percent: u8,
+        system_status_flag: u8,
+        battery_life_time: u32,
+        battery_full_life_time: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemPowerStatus(lp_system_power_status: *mut SystemPowerStatus) -> i32;
+    }
+    let mut status = SystemPowerStatus {
+        ac_line_status: 255,
+        battery_flag: 0,
+        battery_life_percent: 255,
+        system_status_flag: 0,
+        battery_life_time: u32::MAX,
+        battery_full_life_time: u32::MAX,
+    };
+    // SAFETY: valid stack pointer to SystemPowerStatus.
+    let ok = unsafe { GetSystemPowerStatus(&mut status) };
+    ok != 0 && status.ac_line_status == 0
+}
+
+#[cfg(not(windows))]
+fn is_on_battery() -> bool {
+    if let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if std::fs::read_to_string(p.join("type"))
+                .map(|s| s.trim() == "Mains")
+                .unwrap_or(false)
+            {
+                if let Ok(online) = std::fs::read_to_string(p.join("online")) {
+                    return online.trim() == "0";
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn logical_drives_mask() -> u32 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLogicalDrives() -> u32;
+    }
+    // SAFETY: Win32 GetLogicalDrives takes no arguments.
+    unsafe { GetLogicalDrives() }
+}
+
+#[cfg(not(windows))]
+fn logical_drives_mask() -> u32 {
+    0
+}
+
+fn is_process_running(process_name: &str) -> bool {
+    let trimmed = process_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let filter = format!("IMAGENAME eq {trimmed}");
+        std::process::Command::new("tasklist")
+            .args(["/FI", &filter, "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map(|o| {
+                let text = String::from_utf8_lossy(&o.stdout);
+                text.to_ascii_lowercase()
+                    .contains(&trimmed.to_ascii_lowercase())
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("pgrep")
+            .args(["-ix", trimmed])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
     }
 }
 
@@ -192,7 +288,9 @@ fn run_job_loop(
         TriggerConfig::Realtime {
             fallback_scan_minutes,
             ..
-        } if fallback_scan_minutes > 0 => Some(Duration::from_secs(u64::from(fallback_scan_minutes) * 60)),
+        } if fallback_scan_minutes > 0 => {
+            Some(Duration::from_secs(u64::from(fallback_scan_minutes) * 60))
+        }
         TriggerConfig::Interval { every_minutes } => {
             Some(Duration::from_secs(u64::from(every_minutes.max(1)) * 60))
         }
@@ -216,12 +314,21 @@ fn run_job_loop(
         _ => None,
     };
 
-    // Perform an initial catch-up check shortly after startup (except for calendar schedules).
-    let mut pending_sync = !matches!(job.trigger, TriggerConfig::Schedule { .. });
+    // Perform an initial catch-up check shortly after startup (except for calendar schedules / pure app-exit).
+    let mut pending_sync = !matches!(
+        job.trigger,
+        TriggerConfig::Schedule { .. } | TriggerConfig::Manual
+    );
     let mut last_fs_change: Option<Instant> = None;
     let mut last_periodic_run = Instant::now();
     let mut last_wall = std::time::SystemTime::now();
     let mut last_mono = Instant::now();
+    let mut last_drives_mask = logical_drives_mask();
+    let mut last_proc_check = Instant::now();
+    let mut watched_proc_was_running = job
+        .app_exit_process
+        .as_deref()
+        .is_some_and(is_process_running);
     let mut reconnect_attempt: u32 = 0;
     let mut next_retry_at: Option<Instant> = None;
 
@@ -243,13 +350,38 @@ fn run_job_loop(
             last_mono = now_mono;
         }
 
+        // Fast USB / removable drive arrival detection (< 1s wake-up on Windows).
+        let current_drives = logical_drives_mask();
+        if current_drives != last_drives_mask {
+            let added = current_drives & !last_drives_mask;
+            last_drives_mask = current_drives;
+            if added != 0 && next_retry_at.is_some() {
+                tracing::info!(job_id = %job.id, "New drive detected; probing target immediately");
+                next_retry_at = Some(Instant::now());
+            }
+        }
+
+        // App-exit trigger (e.g. sync immediately after KeePass / Thunderbird closes).
+        if let Some(ref proc_name) = job.app_exit_process {
+            if !proc_name.trim().is_empty() && last_proc_check.elapsed() >= Duration::from_secs(5) {
+                last_proc_check = Instant::now();
+                let running_now = is_process_running(proc_name);
+                if watched_proc_was_running && !running_now {
+                    tracing::info!(job_id = %job.id, process = %proc_name, "Watched process exited; triggering sync");
+                    pending_sync = true;
+                    next_retry_at = None;
+                }
+                watched_proc_was_running = running_now;
+            }
+        }
+
         // Drain any file watcher events.
         while rx.try_recv().is_ok() {
             pending_sync = true;
             last_fs_change = Some(Instant::now());
         }
 
-        if global_paused.load(Ordering::Relaxed) {
+        if global_paused.load(Ordering::Relaxed) || (job.pause_on_battery && is_on_battery()) {
             update_phase(&states, &job.id, RuntimeJobPhase::Paused);
             thread::sleep(Duration::from_millis(500));
             continue;
@@ -496,7 +628,10 @@ mod tests {
                 },
                 extra_targets: Vec::new(),
                 mode: SyncMode::Update,
+                custom_rules: None,
                 compare_method: CompareMethod::SizeAndTime,
+                symlink_policy: synvero_core::SymlinkPolicy::Ignore,
+                preserve_permissions: false,
                 filters: FilterConfig::default(),
                 deletion_guard: DeletionGuardConfig::default(),
                 deletion_policy: DeletionPolicy::default(),
@@ -511,6 +646,7 @@ mod tests {
                 detect_renames: true,
                 app_exit_process: None,
                 trigger_on_resume: false,
+                pause_on_battery: false,
                 timestamp_tolerance_secs: 2,
                 enabled: true,
             })

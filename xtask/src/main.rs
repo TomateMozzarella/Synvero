@@ -5,19 +5,23 @@ use std::path::PathBuf;
 use synvero_core::{
     ActionKind, AppInfo, AppPreferences, ArchivedVersionEntry, BaselineEntry, CompareMethod,
     ConfigExportScope, ConflictKind, ConflictPolicy, ConflictRecord, ConflictResolution,
-    DaemonStatus, DeletionGuardConfig, DeletionPolicy, DiagnosticsSummary, DirectoryEntry,
-    EmailConfig, EndpointConfig, ExecutionResult, FileEntry, FilterConfig, GotifyConfig,
-    HooksConfig, JobConfig, JobOverview, LanguagePreference, NotificationEventsConfig, NtfyConfig,
-    PlanItem, PlanSummary, ProbeStatus, QuickFolderEntry, RunErrorItem, RunRecord, RunStatus,
-    RuntimeJobPhase, RuntimeJobSnapshot, SafetyCheck, SyncMode, SyncPlan, SyncProgressEvent,
-    ThemePreference, TransferConfig, TriggerConfig, UpdateCheckResult, WebhookConfig,
-    WebhookFormat,
+    CustomAction, CustomSyncRules, DaemonStatus, DailyTransferStat, DeletionGuardConfig,
+    DeletionPolicy, DiagnosticsSummary, DirectoryEntry, EmailConfig, EndpointConfig,
+    ExecutionResult, FileEntry, FilterConfig, GotifyConfig, HooksConfig, JobConfig, JobOverview,
+    JobTransferStat, LanguagePreference, NotificationEventsConfig, NtfyConfig, PlanItem,
+    PlanSummary, ProbeStatus, QuickFolderEntry, RunErrorItem, RunRecord, RunStatus,
+    RuntimeJobPhase, RuntimeJobSnapshot, SafetyCheck, SymlinkPolicy, SyncMode, SyncPlan,
+    SyncProgressEvent, SyncStatistics, ThemePreference, TransferConfig, TriggerConfig,
+    UpdateCheckResult, WebhookConfig, WebhookFormat,
 };
 use ts_rs::TS;
 
 fn render_ts() -> String {
     let decls = [
         SyncMode::decl(),
+        CustomAction::decl(),
+        CustomSyncRules::decl(),
+        SymlinkPolicy::decl(),
         CompareMethod::decl(),
         EndpointConfig::decl(),
         FilterConfig::decl(),
@@ -63,6 +67,9 @@ fn render_ts() -> String {
         RuntimeJobSnapshot::decl(),
         DiagnosticsSummary::decl(),
         DaemonStatus::decl(),
+        DailyTransferStat::decl(),
+        JobTransferStat::decl(),
+        SyncStatistics::decl(),
         JobOverview::decl(),
     ];
 

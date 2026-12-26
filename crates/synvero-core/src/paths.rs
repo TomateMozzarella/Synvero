@@ -65,6 +65,71 @@ pub fn is_internal_artifact(relative_path: &str) -> bool {
     file_name == TARGET_MARKER_FILENAME || file_name.starts_with(TEMP_FILE_PREFIX)
 }
 
+/// Expands path macros such as `%USERPROFILE%`, `%HOME%`, `%DATE%`, `%TIME%`,
+/// `%YEAR%`, `%MONTH%`, `%DAY%`, `%COMPUTERNAME%`, and environment variables (`%VAR%`).
+pub fn expand_path_macros(raw: &str) -> String {
+    if !raw.contains('%') {
+        return raw.to_string();
+    }
+    let now = chrono::Local::now();
+    let date_str = now.format("%Y-%m-%d").to_string();
+    let time_str = now.format("%H-%M-%S").to_string();
+    let year_str = now.format("%Y").to_string();
+    let month_str = now.format("%m").to_string();
+    let day_str = now.format("%d").to_string();
+    let home_str = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_default();
+    let host_str = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default();
+
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let mut token = String::new();
+        let mut closed = false;
+        for next in chars.by_ref() {
+            if next == '%' {
+                closed = true;
+                break;
+            }
+            token.push(next);
+        }
+        if !closed || token.is_empty() {
+            out.push('%');
+            out.push_str(&token);
+            if closed {
+                out.push('%');
+            }
+            continue;
+        }
+        let upper = token.to_ascii_uppercase();
+        let replacement = match upper.as_str() {
+            "DATE" => Some(date_str.clone()),
+            "TIME" => Some(time_str.clone()),
+            "YEAR" => Some(year_str.clone()),
+            "MONTH" => Some(month_str.clone()),
+            "DAY" => Some(day_str.clone()),
+            "USERPROFILE" | "HOME" if !home_str.is_empty() => Some(home_str.clone()),
+            "COMPUTERNAME" | "HOSTNAME" if !host_str.is_empty() => Some(host_str.clone()),
+            _ => std::env::var(&token).ok().or_else(|| std::env::var(&upper).ok()),
+        };
+        if let Some(val) = replacement {
+            out.push_str(&val);
+        } else {
+            out.push('%');
+            out.push_str(&token);
+            out.push('%');
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +171,12 @@ mod tests {
         assert!(is_internal_artifact(".synvero-target"));
         assert!(is_internal_artifact("sub/.synvero.tmp.abc123"));
         assert!(!is_internal_artifact("notes/synvero.txt"));
+    }
+
+    #[test]
+    fn expands_date_and_unknown_macros_safely() {
+        let expanded = expand_path_macros(r"\\NAS\Backups\%DATE%\%UNKNOWN_MACRO_XYZ%");
+        assert!(!expanded.contains("%DATE%"));
+        assert!(expanded.contains("%UNKNOWN_MACRO_XYZ%"));
     }
 }

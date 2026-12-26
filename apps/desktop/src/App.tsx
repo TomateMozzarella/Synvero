@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  BarChart3,
   ExternalLink,
   Eye,
   HelpCircle,
@@ -28,6 +29,7 @@ import type {
   RuntimeJobPhase,
   SyncPlan,
   SyncProgressEvent,
+  SyncStatistics,
   UpdateCheckResult,
 } from "./lib/ipc.generated";
 import { api, formatBytes, formatEta } from "./lib/api";
@@ -35,6 +37,7 @@ import { getTranslations } from "./i18n/translations";
 import { JobWizardModal } from "./components/JobWizardModal";
 import { PreviewDrawer } from "./components/PreviewDrawer";
 import { SettingsView } from "./components/SettingsView";
+import { StatisticsView } from "./components/StatisticsView";
 import { VersionsModal } from "./components/VersionsModal";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { HelpAboutModal } from "./components/HelpAboutModal";
@@ -42,7 +45,7 @@ import { JobActionMenu } from "./components/JobActionMenu";
 import { SegmentedTabs } from "./components/SegmentedTabs";
 import { ExpandableSearch } from "./components/ExpandableSearch";
 
-type NavTab = "overview" | "conflicts" | "activity" | "settings";
+type NavTab = "overview" | "conflicts" | "activity" | "statistics" | "settings";
 type ActivityFilter = "all" | "succeeded" | "issues";
 
 const DEFAULT_PREFS: AppPreferences = {
@@ -53,7 +56,7 @@ const DEFAULT_PREFS: AppPreferences = {
   start_on_boot: true,
   start_minimized_to_tray: true,
   close_to_tray: true,
-  use_background_daemon: false,
+  use_background_daemon: true,
   desktop_toasts: true,
   notification_events: {
     on_error: true,
@@ -103,6 +106,7 @@ export default function App() {
   const [conflicts, setConflicts] = useState<ConflictRecord[]>([]);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [stats, setStats] = useState<SyncStatistics | null>(null);
   const [runtimePaused, setRuntimePaused] = useState(false);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsSummary | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
@@ -147,15 +151,17 @@ export default function App() {
     setLoading(true);
     setBannerError(null);
     try {
-      const [info, loadedPrefs, jobs, history, paused, diag, openConflicts] = await Promise.all([
-        api.getAppInfo(),
-        api.getPreferences(),
-        api.listJobOverviews(),
-        api.listRuns(null, 80),
-        api.getRuntimePaused(),
-        api.getDiagnostics(),
-        api.listConflicts(null),
-      ]);
+      const [info, loadedPrefs, jobs, history, paused, diag, openConflicts, loadedStats] =
+        await Promise.all([
+          api.getAppInfo(),
+          api.getPreferences(),
+          api.listJobOverviews(),
+          api.listRuns(null, 80),
+          api.getRuntimePaused(),
+          api.getDiagnostics(),
+          api.listConflicts(null),
+          api.getStatistics(),
+        ]);
       setAppInfo(info);
       setPrefs(loadedPrefs);
       setPrefsLoaded(true);
@@ -164,6 +170,7 @@ export default function App() {
       setRuntimePaused(paused);
       setDiagnostics(diag);
       setConflicts(openConflicts);
+      setStats(loadedStats);
     } catch (err) {
       setBannerError(String(err));
     } finally {
@@ -417,6 +424,7 @@ export default function App() {
               ["overview", t.navOverview, LayoutDashboard],
               ["conflicts", t.navConflicts, AlertTriangle],
               ["activity", t.navActivity, Activity],
+              ["statistics", t.navStatistics, BarChart3],
               ["settings", t.navSettings, Settings],
             ] as const
           ).map(([key, label, Icon]) => (
@@ -890,6 +898,8 @@ export default function App() {
             )}
           </div>
         )}
+
+        {tab === "statistics" && <StatisticsView language={prefs.language} stats={stats} />}
 
         {tab === "settings" && (
           <SettingsView

@@ -48,23 +48,26 @@ Synvero combines the best ideas from **FreeFileSync**, **PureSync**, and **Synct
 - **Operational Safeguards:** Minimum free disk space check (`min_free_space_mb`), Delete-before-Copy ordering, per-target serialization locking, and `[VolumeLabel]\Subpath` drive resolution.
 - **UI & Sizing Polish:** Subtle Liquid Glass theme, Windows taskbar icon fix, full-width Settings, native structured log viewer, and comfortable `h-10`/`text-sm` controls.
 
-### v0.7.0 — Headless Daemon, Single-File Sync, Staggered Versioning & 1-Click Undo (Current)
+### v0.7.0 — Headless Daemon, Single-File Sync, Staggered Versioning & 1-Click Undo (Done)
 - **Dedicated Headless Background Daemon (`synvero-daemon`):** Standalone Rust background daemon (`~10–20 MB RAM`) controlled over authenticated local loopback IPC, bundled in both the Windows NSIS installer and Portable ZIP for 0 MB WebView2 RAM when the window is closed.
-- **Single-File Synchronization:** Synchronize individual files as well as full directories, with a dedicated **File** button next to **Browse** in the Job Wizard.
+- **Single-File Synchronization:** Synchronize individual files as well as full directories.
 - **Staggered File Versioning:** Syncthing-inspired time-bucketed retention (`DeletionPolicy::StaggeredVersioning`) keeping hourly, daily, weekly, and monthly snapshots in `.synvero-versions/`.
 - **1-Click Run Undo & Per-File Preview Selection:** Uncheck individual files in the Dry-Run Preview drawer to skip them and restore archived files from the last run with one click in Activity.
 - **Filter Upgrades & Multi-Target Jobs:** Automatic `.synveroignore` support, `!pattern` negation exceptions, reusable filter presets (*Dev Projects*, *Windows Temp*, *Office Locks*), and optional *Additional Targets*.
 - **Help & About Modal + Windows 11 DWM Titlebar:** Sidebar Help & About modal with safe `open_external_url` GitHub links and instant startup DWM dark/light titlebar matching the exact Synvero background color.
 
+### v0.8.0 — Statistics, Custom Rules, Symlinks, Macros & Hardware Triggers (Current)
+- **Statistics Dashboard:** Total transferred volume, success rate, 14-day daily volume chart, and per-job breakdown.
+- **Custom Sync Rules (`SyncMode::Custom`):** Fine-grained per-event action matrix (*source-only*, *target-only*, *source-newer*, *target-newer*, *deleted-on-source*, *deleted-on-target*).
+- **Symlink Controls & Path Macros:** `SymlinkPolicy` (`Ignore` / `Follow` / `CopyLink`) and `%USERPROFILE%`, `%DATE%`, `%TIME%`, `%COMPUTERNAME%` macro expansion.
+- **Native Hardware & System Triggers:** Sub-second Windows drive-arrival detection, App-Exit process trigger, and Pause-on-Battery guard.
+- **UX Polish:** Unified inline folder + file picker, automatic job naming, unified `h-10`/`text-sm` Wizard inputs, default-on background daemon controlled by a single toggle, blue Light-Mode tab pills, and single-language NSIS uninstall prompt.
+
 ---
 
-## Later Enhancements (v0.8.0 – v1.0.0+)
+## Upcoming Enhancements (v0.9.0 – v1.0.0+)
 
-- **Custom Sync Rules:** Fine-grained per-event action matrix (*source-only*, *target-only*, *source-newer*, *target-newer*, *deleted*, *conflict*).
-- **Symlink & Metadata Controls:** Choose whether to follow, copy as symlink, or ignore symbolic links; optional NTFS attributes/permissions preservation.
-- **Path Macros & Environment Variables:** Support `%USERPROFILE%`, `%DATE%`, `%TIME%` in target paths for dated archive directories.
-- **Optional Windows Service + VSS (Volume Shadow Copy):** Opt-in Windows Service mode for copying persistently locked files (e.g., Outlook PST, live databases).
 - **Remote Storage Endpoints:** `SftpEndpoint` (SSH/key auth) and `WebDavEndpoint` (e.g., Nextcloud) plugged directly into the `synvero-storage::Endpoint` trait without modifying the core planner.
 - **Block-Level Delta Sync:** Transfer only changed blocks for very large files (VM images, VeraCrypt containers, large databases).
 - **Scale & Linux Desktop Packages:** Benchmarks and incremental scan optimizations for 500k–1M+ files, plus native Linux `.deb` / `AppImage` packages and `systemd` user service integration.
-- **Statistics Dashboard:** Transferred volume charts, sync frequency history, and directory size distribution overview.
+- **Optional Windows Service + VSS (Volume Shadow Copy):** Opt-in Windows Service mode for copying persistently locked files (e.g., Outlook PST, live databases).

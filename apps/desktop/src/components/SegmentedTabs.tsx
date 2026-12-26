@@ -52,7 +52,7 @@ export function SegmentedTabs<T extends string>({
 
   const pillClass =
     variant === "surface"
-      ? "bg-slate-900 dark:bg-sky-600"
+      ? "bg-sky-600"
       : "bg-white shadow-2xs dark:bg-white/[0.12]";
 
   return (

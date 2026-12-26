@@ -178,6 +178,7 @@ pub fn run() {
             commands::list_archived_versions,
             commands::restore_archived_version,
             commands::undo_last_run,
+            commands::get_statistics,
             commands::get_daemon_status,
             commands::start_daemon,
             commands::stop_daemon,

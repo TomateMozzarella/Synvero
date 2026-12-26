@@ -187,7 +187,10 @@ mod tests {
             },
             extra_targets: Vec::new(),
             mode: SyncMode::Update,
+            custom_rules: None,
             compare_method: CompareMethod::SizeAndTime,
+            symlink_policy: synvero_core::SymlinkPolicy::Ignore,
+            preserve_permissions: false,
             filters: FilterConfig::default(),
             deletion_guard: DeletionGuardConfig::default(),
             deletion_policy: synvero_core::DeletionPolicy::default(),
@@ -199,6 +202,7 @@ mod tests {
             detect_renames: true,
             app_exit_process: None,
             trigger_on_resume: false,
+            pause_on_battery: false,
             timestamp_tolerance_secs: 2,
             enabled: true,
         });

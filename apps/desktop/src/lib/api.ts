@@ -18,6 +18,7 @@ import type {
   RunRecord,
   SyncPlan,
   SyncProgressEvent,
+  SyncStatistics,
   UpdateCheckResult,
 } from "./ipc.generated";
 
@@ -73,6 +74,7 @@ export const api = {
       originalRelativePath,
     }),
   undoLastRun: (jobId: string) => invoke<number>("undo_last_run", { jobId }),
+  getStatistics: () => invoke<SyncStatistics>("get_statistics"),
   getDaemonStatus: () => invoke<DaemonStatus>("get_daemon_status"),
   startDaemon: () => invoke<DaemonStatus>("start_daemon"),
   stopDaemon: () => invoke<void>("stop_daemon"),

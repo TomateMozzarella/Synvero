@@ -83,35 +83,49 @@ pub fn get_quick_folders(recent_paths: &[String]) -> Vec<QuickFolderEntry> {
     out
 }
 
-/// Lists immediate readable child directories of `path` for the inline Folder Explorer.
+/// Lists immediate readable child directories and files of `path` for the inline Explorer.
+/// If `path` points to a file, lists its parent directory so the user can switch files/folders.
 pub fn list_subdirectories(path: &str) -> Result<Vec<DirectoryEntry>, String> {
-    let dir = Path::new(path);
+    let raw = Path::new(path);
+    let dir = if raw.is_file() {
+        raw.parent().unwrap_or(raw)
+    } else {
+        raw
+    };
     let read_dir = fs::read_dir(dir).map_err(|e| format!("Cannot read '{}': {e}", dir.display()))?;
 
-    let mut entries = Vec::new();
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
     for entry in read_dir.flatten() {
         let meta = match entry.metadata() {
             Ok(m) => m,
             Err(_) => continue,
         };
-        if !meta.is_dir() {
-            continue;
-        }
         let name = entry.file_name().to_string_lossy().to_string();
         if name.eq_ignore_ascii_case("$RECYCLE.BIN")
             || name.eq_ignore_ascii_case("System Volume Information")
             || name == DEFAULT_VERSIONS_DIR
+            || name == synvero_core::TARGET_MARKER_FILENAME
         {
             continue;
         }
-        entries.push(DirectoryEntry {
+        let item = DirectoryEntry {
             name,
             path: entry.path().display().to_string(),
-        });
+            is_dir: meta.is_dir(),
+        };
+        if meta.is_dir() {
+            dirs.push(item);
+        } else if meta.is_file() {
+            files.push(item);
+        }
     }
 
-    entries.sort_by_key(|a| a.name.to_lowercase());
-    Ok(entries)
+    dirs.sort_by_key(|a| a.name.to_lowercase());
+    files.sort_by_key(|a| a.name.to_lowercase());
+    files.truncate(250);
+    dirs.extend(files);
+    Ok(dirs)
 }
 
 /// Lists archived file versions stored under `<target_root>/<versions_folder>`.
