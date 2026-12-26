@@ -99,6 +99,11 @@ pub fn run() {
             }
             let _tray = tray_builder.build(app)?;
 
+            let state = app.state::<AppState>();
+            if let Ok(prefs) = state.service.get_preferences() {
+                commands::apply_window_theme(app.handle(), prefs.theme);
+            }
+
             if start_minimized_arg {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();

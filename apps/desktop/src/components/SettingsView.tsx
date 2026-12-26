@@ -141,7 +141,7 @@ export function SettingsView({
                     onClick={() => void onUpdatePrefs({ ...prefs, language: lang })}
                     className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                       prefs.language === lang
-                        ? "bg-sky-500 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
+                        ? "bg-sky-600 text-white"
                         : "bg-slate-200/70 text-slate-700 hover:bg-slate-200 dark:bg-white/[0.07] dark:text-slate-300 dark:hover:bg-white/[0.12]"
                     }`}
                   >
@@ -167,7 +167,7 @@ export function SettingsView({
                     onClick={() => void onUpdatePrefs({ ...prefs, theme: value })}
                     className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                       prefs.theme === value
-                        ? "bg-sky-500 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
+                        ? "bg-sky-600 text-white"
                         : "bg-slate-200/70 text-slate-700 hover:bg-slate-200 dark:bg-white/[0.07] dark:text-slate-300 dark:hover:bg-white/[0.12]"
                     }`}
                   >
@@ -352,7 +352,7 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={() => void handleTestProvider(providerTab)}
-                className="inline-flex h-9 items-center rounded-xl bg-sky-500 px-3.5 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition hover:bg-sky-400"
+                className="inline-flex h-9 items-center rounded-xl bg-sky-500 px-3.5 text-xs font-medium text-white shadow-none transition hover:bg-sky-400"
               >
                 {t.sendTest}
               </button>
@@ -672,7 +672,7 @@ export function SettingsView({
             <button
               type="button"
               onClick={() => void handleExport()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-500 px-4 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition hover:bg-sky-400"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-500 px-4 text-xs font-medium text-white shadow-none transition hover:bg-sky-400"
             >
               <Download className="h-3.5 w-3.5" />
               {t.exportConfig}

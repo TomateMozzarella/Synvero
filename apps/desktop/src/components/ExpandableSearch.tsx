@@ -14,10 +14,10 @@ export function ExpandableSearch({ value, onChange, placeholder }: Props) {
 
   return (
     <div
-      className={`glass-surface relative flex h-9 items-center overflow-hidden rounded-xl transition-[width,border-color] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+      className={`glass-surface relative flex h-10 items-center overflow-hidden rounded-xl transition-[width,border-color] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
         expanded
-          ? "w-60 !border-sky-400/70"
-          : "w-9 hover:!border-sky-400/40"
+          ? "w-64 !border-sky-500/70"
+          : "w-10 hover:!border-sky-500/40"
       }`}
     >
       <button
@@ -27,7 +27,7 @@ export function ExpandableSearch({ value, onChange, placeholder }: Props) {
           inputRef.current?.focus();
         }}
         title={placeholder}
-        className="flex h-full w-9 shrink-0 items-center justify-center text-slate-500 transition-colors hover:text-sky-500 dark:text-slate-300 dark:hover:text-sky-400"
+        className="flex h-full w-10 shrink-0 items-center justify-center text-slate-500 transition-colors hover:text-sky-500 dark:text-slate-300 dark:hover:text-sky-400"
       >
         <Search className="h-4 w-4" />
       </button>
@@ -38,7 +38,7 @@ export function ExpandableSearch({ value, onChange, placeholder }: Props) {
         onBlur={() => setFocused(false)}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className={`h-full bg-transparent pr-7 text-xs outline-none transition-opacity duration-150 ${
+        className={`h-full bg-transparent pr-8 text-sm outline-none transition-opacity duration-150 ${
           expanded ? "w-full opacity-100" : "w-0 opacity-0"
         }`}
       />
@@ -49,9 +49,9 @@ export function ExpandableSearch({ value, onChange, placeholder }: Props) {
             onChange("");
             inputRef.current?.focus();
           }}
-          className="absolute right-2 rounded p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+          className="absolute right-2.5 rounded p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
         >
-          <X className="h-3.5 w-3.5" />
+          <X className="h-4 w-4" />
         </button>
       )}
     </div>

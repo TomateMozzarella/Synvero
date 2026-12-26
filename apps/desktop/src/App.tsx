@@ -401,7 +401,7 @@ export default function App() {
               onClick={() => setTab(key)}
               className={`flex w-full items-center justify-between whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium transition ${
                 tab === key
-                  ? "bg-sky-500/12 text-sky-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] dark:bg-sky-400/15 dark:text-sky-300"
+                  ? "bg-sky-500/12 text-sky-700 dark:bg-sky-500/18 dark:text-sky-300"
                   : "text-slate-600 hover:bg-slate-900/5 dark:text-slate-300 dark:hover:bg-white/[0.06]"
               }`}
             >
@@ -478,21 +478,21 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void handleToggleRuntimePause()}
-                  className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 text-xs font-medium transition ${
+                  className={`inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-xl px-4 text-sm font-medium transition ${
                     runtimePaused
                       ? "border border-amber-400/50 bg-amber-500/15 text-amber-800 dark:text-amber-200"
                       : "glass-surface text-slate-700 hover:bg-white/90 dark:text-slate-200 dark:hover:bg-white/[0.1]"
                   }`}
                 >
-                  {runtimePaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                  {runtimePaused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
                   {runtimePaused ? t.resumeBackground : t.pauseBackground}
                 </button>
                 <button
                   type="button"
                   onClick={() => void reloadAll()}
-                  className="glass-surface inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 text-xs font-medium text-slate-700 transition hover:bg-white/90 dark:text-slate-200 dark:hover:bg-white/[0.1]"
+                  className="glass-surface inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-xl px-4 text-sm font-medium text-slate-700 transition hover:bg-white/90 dark:text-slate-200 dark:hover:bg-white/[0.1]"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+                  <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
                   {t.refresh}
                 </button>
                 <button
@@ -501,7 +501,7 @@ export default function App() {
                     setEditingJob(null);
                     setWizardOpen(true);
                   }}
-                  className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-xl bg-sky-500 px-4 text-xs font-semibold text-white shadow-[0_2px_10px_rgba(14,165,233,0.3),inset_0_1px_0_rgba(255,255,255,0.28)] transition hover:bg-sky-400"
+                  className="inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-xl bg-sky-600 px-4 text-sm font-semibold text-white transition hover:bg-sky-500"
                 >
                   <Plus className="h-4 w-4" />
                   {t.newJob}
@@ -565,7 +565,7 @@ export default function App() {
                     setEditingJob(null);
                     setWizardOpen(true);
                   }}
-                  className="mt-5 inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-500 px-4 text-sm font-medium text-white shadow-[0_2px_10px_rgba(14,165,233,0.3),inset_0_1px_0_rgba(255,255,255,0.28)] hover:bg-sky-400"
+                  className="mt-5 inline-flex h-10 items-center gap-2 rounded-xl bg-sky-600 px-5 text-sm font-medium text-white transition hover:bg-sky-500"
                 >
                   <Plus className="h-4 w-4" />
                   {t.createFirstJob}

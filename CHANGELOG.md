@@ -2,6 +2,13 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.6.1] - 2026-12-26
+
+### Fixed & Polished
+- **Native Dark Windows 11 Titlebar:** Synchronizes the native OS window titlebar (`window.set_theme`) with Synvero's Light / Dark / System preference on startup and on live theme switches.
+- **Clean Dark Mode Buttons & Cards:** Removed the bright top-edge inset shine / glow above buttons in Dark Mode for a calmer, more consistent look.
+- **Comfortable Sizing & Readability:** Scaled up the Tab Switchers in Settings & Activity (`h-10`, `text-sm`), Expandable Search (`h-10`, `text-sm`), Overview header buttons (`h-10`, `text-sm`), and the entire *New Sync Job* wizard (`max-w-3xl`, larger step pills, inputs, folder chips, mode cards, and no clipped helper text).
+
 ## [0.6.0] - 2026-12-25
 
 ### Added

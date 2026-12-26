@@ -6,19 +6,30 @@ use std::sync::{Arc, Mutex};
 use synvero_core::{
     AppInfo, AppPreferences, ArchivedVersionEntry, ConfigExportScope, ConflictRecord,
     ConflictResolution, DiagnosticsSummary, DirectoryEntry, ExecutionResult, JobConfig,
-    JobOverview, QuickFolderEntry, RunRecord, SyncPlan, UpdateCheckResult,
+    JobOverview, QuickFolderEntry, RunRecord, SyncPlan, ThemePreference, UpdateCheckResult,
 };
 use synvero_engine::notifications::{
     test_provider, SECRET_GOTIFY_TOKEN, SECRET_SMTP_PASSWORD,
 };
 use synvero_engine::{RuntimeManager, SynveroService};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State, Theme};
 use tauri_plugin_notification::NotificationExt;
 
 pub struct AppState {
     pub service: Arc<SynveroService>,
     pub runtime: Arc<RuntimeManager>,
     pub cancel_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+}
+
+pub(crate) fn apply_window_theme(app: &AppHandle, theme: ThemePreference) {
+    if let Some(window) = app.get_webview_window("main") {
+        let native_theme = match theme {
+            ThemePreference::Dark => Some(Theme::Dark),
+            ThemePreference::Light => Some(Theme::Light),
+            ThemePreference::System => None,
+        };
+        let _ = window.set_theme(native_theme);
+    }
 }
 
 #[tauri::command]
@@ -33,9 +44,11 @@ pub fn get_preferences(state: State<'_, AppState>) -> Result<AppPreferences, Str
 
 #[tauri::command]
 pub fn update_preferences(
+    app: AppHandle,
     state: State<'_, AppState>,
     prefs: AppPreferences,
 ) -> Result<AppPreferences, String> {
+    apply_window_theme(&app, prefs.theme);
     if let Err(err) =
         synvero_state::sync_autostart(prefs.start_on_boot, prefs.start_minimized_to_tray)
     {

@@ -261,7 +261,7 @@ MOCK_INIT_SCRIPT = r"""
       switch (cmd) {
         case "get_app_info":
           return {
-            version: "0.5.1",
+            version: "0.6.1",
             portable_mode: false,
             config_path: "C:\\Users\\Alex\\AppData\\Roaming\\Synvero\\config.toml",
             data_dir: "C:\\Users\\Alex\\AppData\\Local\\Synvero",
@@ -407,7 +407,7 @@ def main() -> None:
             browser = p.chromium.launch(
                 executable_path="/usr/bin/google-chrome",
                 headless=True,
-                args=["--no-sandbox", "--disable-dev-shm-usage"],
+                args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu-compositing"],
             )
 
             # 1. High-DPI static screenshots (2x Retina)

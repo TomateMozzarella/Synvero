@@ -47,12 +47,12 @@ export function SegmentedTabs<T extends string>({
 
   const wrapperClass =
     variant === "surface"
-      ? "glass-surface relative inline-flex h-9 items-center rounded-xl p-1"
-      : "relative inline-flex h-9 items-center rounded-xl bg-slate-200/60 p-1 dark:bg-white/[0.06]";
+      ? "glass-surface relative inline-flex h-10 items-center rounded-xl p-1"
+      : "relative inline-flex h-10 items-center rounded-xl bg-slate-200/70 p-1 dark:bg-white/[0.06]";
 
   const pillClass =
     variant === "surface"
-      ? "bg-slate-900 dark:bg-sky-500/85 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
+      ? "bg-slate-900 dark:bg-sky-600"
       : "bg-white shadow-2xs dark:bg-white/[0.12]";
 
   return (
@@ -78,7 +78,7 @@ export function SegmentedTabs<T extends string>({
             }}
             type="button"
             onClick={() => onChange(item.value)}
-            className={`relative z-10 inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium transition-colors duration-150 ${
+            className={`relative z-10 inline-flex h-8 items-center gap-2 whitespace-nowrap rounded-lg px-3.5 text-sm font-medium transition-colors duration-150 ${
               active
                 ? variant === "surface"
                   ? "text-white"
@@ -86,7 +86,7 @@ export function SegmentedTabs<T extends string>({
                 : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
             }`}
           >
-            {Icon && <Icon className="h-3.5 w-3.5 shrink-0" />}
+            {Icon && <Icon className="h-4 w-4 shrink-0" />}
             {item.label}
           </button>
         );

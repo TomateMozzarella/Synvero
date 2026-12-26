@@ -249,19 +249,19 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div>
-            <h2 className="text-base font-semibold">
+            <h2 className="text-lg font-semibold">
               {initialJob ? t.wizardTitleEdit : t.wizardTitleNew}
             </h2>
-            <div className="mt-1.5 flex gap-1.5">
+            <div className="mt-2.5 flex flex-wrap gap-2">
               {steps.map((label, idx) => (
                 <button
                   key={label}
                   type="button"
                   onClick={() => idx <= step && setStep(idx)}
-                  className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
+                  className={`whitespace-nowrap rounded-full px-3.5 py-1.5 text-sm font-medium transition ${
                     idx === step
                       ? "bg-sky-600 text-white"
                       : idx < step
@@ -277,15 +277,15 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="no-scrollbar flex-1 space-y-4 overflow-y-auto px-6 py-5">
+        <div className="thin-scroll flex-1 space-y-5 overflow-y-auto px-6 py-5">
           {error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
               {error}
             </div>
           )}
@@ -293,48 +293,48 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
           {step === 0 && (
             <div className="space-y-4">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                <label className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-200">
                   {t.jobName}
                 </label>
                 <input
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Documents → NAS"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950"
+                  className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
 
-              <div className="rounded-2xl border border-slate-200 p-3.5 dark:border-slate-800">
-                <div className="mb-3 grid grid-cols-2 gap-2">
+              <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
+                <div className="mb-3 grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => setFolderTab("source")}
-                    className={`rounded-xl border px-3 py-2 text-left transition ${
+                    className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
                       folderTab === "source"
                         ? "border-sky-500 bg-sky-50/70 dark:bg-sky-950/40"
                         : "border-slate-200 dark:border-slate-800"
                     }`}
                   >
-                    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                       1. {t.source}
                     </div>
-                    <div className="mt-0.5 truncate font-mono text-xs">
+                    <div className="mt-0.5 truncate font-mono text-sm">
                       {sourcePath || "—"}
                     </div>
                   </button>
                   <button
                     type="button"
                     onClick={() => setFolderTab("target")}
-                    className={`rounded-xl border px-3 py-2 text-left transition ${
+                    className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
                       folderTab === "target"
                         ? "border-sky-500 bg-sky-50/70 dark:bg-sky-950/40"
                         : "border-slate-200 dark:border-slate-800"
                     }`}
                   >
-                    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                       2. {t.target}
                     </div>
-                    <div className="mt-0.5 truncate font-mono text-xs">
+                    <div className="mt-0.5 truncate font-mono text-sm">
                       {targetPath || "—"}
                     </div>
                   </button>
@@ -359,9 +359,9 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                 )}
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/50">
-                <div className="flex items-start gap-2.5">
-                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-sky-500" />
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/50">
+                <div className="flex items-start gap-3">
+                  <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-sky-500" />
                   <div className="flex-1">
                     <Toggle
                       checked={requireMarker}
@@ -376,22 +376,22 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
           )}
 
           {step === 1 && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+            <div className="space-y-5">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 {modeCards.map(([value, label, desc, Icon]) => (
                   <button
                     key={value}
                     type="button"
                     onClick={() => setMode(value)}
-                    className={`rounded-xl border p-3.5 text-left transition ${
+                    className={`rounded-xl border p-4 text-left transition ${
                       mode === value
                         ? "border-sky-500 bg-sky-50/70 dark:bg-sky-950/40"
                         : "border-slate-200 hover:border-slate-300 dark:border-slate-800"
                     }`}
                   >
-                    <Icon className="mb-1.5 h-4 w-4 text-sky-500" />
+                    <Icon className="mb-2 h-5 w-5 text-sky-500" />
                     <div className="text-sm font-semibold">{label}</div>
-                    <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                       {desc}
                     </div>
                   </button>
@@ -399,11 +399,11 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
               </div>
 
               {mode === "two_way" && (
-                <div className="rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
-                  <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                  <div className="mb-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200">
                     {t.conflictPolicyLabel}
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-2">
                     {(
                       [
                         ["manual", t.conflictManual],
@@ -417,7 +417,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                         key={val}
                         type="button"
                         onClick={() => setConflictPolicy(val)}
-                        className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                        className={`rounded-lg border px-3.5 py-2 text-sm font-medium ${
                           conflictPolicy === val
                             ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
                             : "border-slate-200 dark:border-slate-800"
@@ -430,8 +430,8 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                 </div>
               )}
 
-              <div className="rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
-                <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+              <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                <div className="mb-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200">
                   {t.triggerLabel}
                 </div>
                 <div className="grid grid-cols-4 gap-2">
@@ -447,7 +447,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                       key={val}
                       type="button"
                       onClick={() => setTriggerKind(val)}
-                      className={`rounded-lg border px-2 py-2 text-xs font-medium ${
+                      className={`rounded-lg border px-3 py-2.5 text-sm font-medium ${
                         triggerKind === val
                           ? "border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
                           : "border-slate-200 dark:border-slate-800"
