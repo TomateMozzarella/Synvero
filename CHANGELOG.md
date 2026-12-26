@@ -2,6 +2,13 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.1] - 2026-12-26
+
+### Improved & Fixed
+- **Daemon-First Autostart & Tray Settings:** When the headless background daemon (`synvero-daemon.exe`, ~5 MB RAM) is active, the redundant WebView2 UI toggles (*Start minimized to System Tray* / *Close window to System Tray*) are hidden in *Settings → General* and *Onboarding* and replaced by a clear status note — only the lightweight daemon starts at login, while the UI opens strictly on demand.
+- **Seamless Silent In-App Upgrade Relaunch:** After a silent `/S` NSIS in-app upgrade, the installer now automatically relaunches Synvero so the updated version opens right away.
+- **Verified Single-Language Uninstaller Prompt:** Confirms the non-empty German/English uninstall prompt introduced in `v0.9.0` (replacing `v0.8.0`'s uninitialized NSIS `LangString`).
+
 ## [0.9.0] - 2026-12-26
 
 ### Added

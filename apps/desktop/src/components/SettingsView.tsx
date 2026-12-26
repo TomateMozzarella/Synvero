@@ -222,16 +222,24 @@ export function SettingsView({
               onChange={(v) => void onUpdatePrefs({ ...prefs, start_on_boot: v })}
               label={t.startOnBoot}
             />
-            <Toggle
-              checked={prefs.start_minimized_to_tray}
-              onChange={(v) => void onUpdatePrefs({ ...prefs, start_minimized_to_tray: v })}
-              label={t.startMinimized}
-            />
-            <Toggle
-              checked={prefs.close_to_tray}
-              onChange={(v) => void onUpdatePrefs({ ...prefs, close_to_tray: v })}
-              label={t.closeToTray}
-            />
+            {prefs.use_background_daemon ? (
+              <p className="rounded-xl bg-slate-100/70 px-3.5 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-white/[0.04] dark:text-slate-300">
+                {t.daemonAutostartHint}
+              </p>
+            ) : (
+              <>
+                <Toggle
+                  checked={prefs.start_minimized_to_tray}
+                  onChange={(v) => void onUpdatePrefs({ ...prefs, start_minimized_to_tray: v })}
+                  label={t.startMinimized}
+                />
+                <Toggle
+                  checked={prefs.close_to_tray}
+                  onChange={(v) => void onUpdatePrefs({ ...prefs, close_to_tray: v })}
+                  label={t.closeToTray}
+                />
+              </>
+            )}
           </div>
 
           <div className="glass-card space-y-3.5 rounded-2xl p-5 lg:col-span-2">

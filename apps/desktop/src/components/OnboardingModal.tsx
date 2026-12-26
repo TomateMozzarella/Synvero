@@ -78,9 +78,9 @@ export function OnboardingModal({ prefs, onChange, onComplete }: Props) {
               label={t.startOnBoot}
             />
             <Toggle
-              checked={prefs.close_to_tray}
-              onChange={(v) => void onChange({ ...prefs, close_to_tray: v })}
-              label={t.closeToTray}
+              checked={prefs.use_background_daemon}
+              onChange={(v) => void onChange({ ...prefs, use_background_daemon: v })}
+              label={t.useBackgroundDaemon}
             />
           </div>
         </div>

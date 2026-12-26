@@ -695,7 +695,7 @@ pub struct AppPreferences {
     pub check_updates_on_startup: bool,
     #[serde(default = "default_true")]
     pub start_on_boot: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub start_minimized_to_tray: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
@@ -724,7 +724,7 @@ impl Default for AppPreferences {
             onboarding_completed: false,
             check_updates_on_startup: true,
             start_on_boot: true,
-            start_minimized_to_tray: true,
+            start_minimized_to_tray: false,
             close_to_tray: true,
             use_background_daemon: true,
             desktop_toasts: true,

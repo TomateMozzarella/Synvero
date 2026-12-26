@@ -18,6 +18,9 @@
 !macro NSIS_HOOK_POSTINSTALL
   ; Ask Windows shell to refresh shortcut icons after upgrade (without restarting Explorer).
   System::Call 'shell32.dll::SHChangeNotify(l, l, i, i) v (0x08000000, 0, 0, 0)'
+  ; On silent in-app upgrades (/S), relaunch Synvero so the updated version opens immediately.
+  IfSilent 0 +2
+    Exec '"$INSTDIR\synvero.exe"'
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

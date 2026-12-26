@@ -284,6 +284,8 @@ export const translations = {
     applyRemote: "Use Endpoint",
     connectionOk: "Connection verified!",
     preservePermissions: "Preserve file permissions (Read-Only / POSIX)",
+    daemonAutostartHint:
+      "The lightweight background daemon starts directly in the System Tray (~5 MB RAM). The UI only opens when you need it and frees all WebView2 memory when closed.",
   },
   de: {
     appTagline: "Dateisync",
@@ -568,6 +570,8 @@ export const translations = {
     applyRemote: "Übernehmen",
     connectionOk: "Verbindung erfolgreich!",
     preservePermissions: "Dateiberechtigungen übernehmen (Schreibschutz / POSIX)",
+    daemonAutostartHint:
+      "Der schlanke Hintergrund-Daemon startet direkt im System-Tray (~5 MB RAM). Die Oberfläche öffnet sich nur bei Bedarf und gibt beim Schließen den gesamten WebView2-RAM frei.",
   },
 } as const;
 

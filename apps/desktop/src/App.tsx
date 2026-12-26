@@ -54,7 +54,7 @@ const DEFAULT_PREFS: AppPreferences = {
   onboarding_completed: true,
   check_updates_on_startup: true,
   start_on_boot: true,
-  start_minimized_to_tray: true,
+  start_minimized_to_tray: false,
   close_to_tray: true,
   use_background_daemon: true,
   desktop_toasts: true,
