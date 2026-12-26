@@ -385,10 +385,17 @@ pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateCheck
 }
 
 #[tauri::command]
-pub async fn install_update(state: State<'_, AppState>) -> Result<String, String> {
+pub async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     let portable = state.service.paths().portable_mode;
+    let app_for_emit = app.clone();
     tokio::task::spawn_blocking(move || {
-        synvero_engine::updater::download_and_install_update(env!("CARGO_PKG_VERSION"), portable)
+        synvero_engine::updater::download_and_install_update_with_progress(
+            env!("CARGO_PKG_VERSION"),
+            portable,
+            move |evt| {
+                let _ = app_for_emit.emit("synvero://update-progress", evt);
+            },
+        )
     })
     .await
     .map_err(|e| format!("task join error: {e}"))?

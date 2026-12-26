@@ -286,6 +286,9 @@ export const translations = {
     preservePermissions: "Preserve file permissions (Read-Only / POSIX)",
     daemonAutostartHint:
       "The lightweight background daemon starts directly in the System Tray (~5 MB RAM). The UI only opens when you need it and frees all WebView2 memory when closed.",
+    updatePhaseDownloading: "Downloading update",
+    updatePhaseVerifying: "Verifying SHA-256 checksum...",
+    updatePhaseInstalling: "Installing update & restarting Synvero...",
   },
   de: {
     appTagline: "Dateisync",
@@ -572,6 +575,9 @@ export const translations = {
     preservePermissions: "Dateiberechtigungen übernehmen (Schreibschutz / POSIX)",
     daemonAutostartHint:
       "Der schlanke Hintergrund-Daemon startet direkt im System-Tray (~5 MB RAM). Die Oberfläche öffnet sich nur bei Bedarf und gibt beim Schließen den gesamten WebView2-RAM frei.",
+    updatePhaseDownloading: "Update wird heruntergeladen",
+    updatePhaseVerifying: "SHA-256-Prüfsumme wird überprüft...",
+    updatePhaseInstalling: "Update wird installiert & Synvero startet neu...",
   },
 } as const;
 

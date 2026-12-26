@@ -2,6 +2,12 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.2] - 2026-12-26
+
+### Improved & Fixed
+- **Live In-App Update Progress Bar:** Downloading an update now streams real-time progress (`synvero://update-progress`) with a live progress bar, downloaded/total MB, percentage, SHA-256 verification state, and install status in both the top update banner and *Settings → General*.
+- **Reliable Auto-Relaunch After In-App Upgrade:** Removed `/T` from NSIS `taskkill` so a silent in-app upgrade never terminates its own installer process tree, and switched `NSIS_HOOK_POSTINSTALL` to `ExecShell "open" "$INSTDIR\synvero.exe"` so Synvero relaunches visibly right after installation completes.
+
 ## [0.9.1] - 2026-12-26
 
 ### Improved & Fixed

@@ -80,12 +80,33 @@ pub fn check_for_updates(
     })
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UpdateProgressEvent {
+    pub phase: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: u8,
+}
+
 /// Downloads the latest release asset from GitHub, verifies its SHA-256 checksum against
 /// `SHA256SUMS.txt` (when published in the release), and launches the silent upgrade.
 pub fn download_and_install_update(
     current_version: &str,
     portable_mode: bool,
 ) -> Result<String, String> {
+    download_and_install_update_with_progress(current_version, portable_mode, |_| {})
+}
+
+/// Same as `download_and_install_update`, emitting progress events during download,
+/// SHA-256 verification, and installer launch.
+pub fn download_and_install_update_with_progress<F>(
+    current_version: &str,
+    portable_mode: bool,
+    mut on_progress: F,
+) -> Result<String, String>
+where
+    F: FnMut(UpdateProgressEvent),
+{
     let release = fetch_latest_release(current_version)?;
     let latest = release.tag_name.trim_start_matches('v').to_string();
     if !is_newer_version(current_version, &latest) {
@@ -138,11 +159,25 @@ pub fn download_and_install_update(
         .call()
         .map_err(|e| format!("Failed to download {}: {e}", asset.name))?;
 
+    let total_bytes = resp
+        .header("Content-Length")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0);
+
+    on_progress(UpdateProgressEvent {
+        phase: "downloading".to_string(),
+        downloaded_bytes: 0,
+        total_bytes,
+        percent: 0,
+    });
+
     let mut reader = resp.into_reader();
     let mut file = File::create(&dest_path)
         .map_err(|e| format!("Failed to write {}: {e}", dest_path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
+    let mut downloaded: u64 = 0;
+    let mut last_emit = std::time::Instant::now();
     loop {
         let n = reader
             .read(&mut buf)
@@ -153,9 +188,29 @@ pub fn download_and_install_update(
         file.write_all(&buf[..n])
             .map_err(|e| format!("Write error: {e}"))?;
         hasher.update(&buf[..n]);
+        downloaded += n as u64;
+        if last_emit.elapsed() >= Duration::from_millis(80) {
+            let percent = total_bytes
+                .map(|tot| ((downloaded.saturating_mul(100)) / tot).min(100) as u8)
+                .unwrap_or(0);
+            on_progress(UpdateProgressEvent {
+                phase: "downloading".to_string(),
+                downloaded_bytes: downloaded,
+                total_bytes,
+                percent,
+            });
+            last_emit = std::time::Instant::now();
+        }
     }
     file.flush().map_err(|e| format!("Flush error: {e}"))?;
     drop(file);
+
+    on_progress(UpdateProgressEvent {
+        phase: "verifying".to_string(),
+        downloaded_bytes: downloaded,
+        total_bytes: total_bytes.or(Some(downloaded)),
+        percent: 100,
+    });
 
     let actual_hex = format!("{:x}", hasher.finalize());
     if let Some(expected) = expected_sha256 {
@@ -169,10 +224,17 @@ pub fn download_and_install_update(
         tracing::info!(asset = %asset.name, sha256 = %actual_hex, "Update SHA-256 verified");
     }
 
+    on_progress(UpdateProgressEvent {
+        phase: "installing".to_string(),
+        downloaded_bytes: downloaded,
+        total_bytes: total_bytes.or(Some(downloaded)),
+        percent: 100,
+    });
+
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if portable_mode {
             // For portable mode, open the folder containing the verified ZIP so the user
             // or a follow-up script can extract safely without risking ./data.
@@ -185,10 +247,11 @@ pub fn download_and_install_update(
                 dest_path.display()
             ))
         } else {
-            // Run NSIS silent upgrade (/S). hooks.nsh stops running synvero & daemon safely.
+            // Run NSIS silent upgrade (/S). hooks.nsh stops running synvero & daemon safely
+            // and relaunches synvero.exe visibly upon completion.
             std::process::Command::new(&dest_path)
                 .arg("/S")
-                .creation_flags(DETACHED_PROCESS)
+                .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map_err(|e| format!("Failed to launch installer: {e}"))?;
             Ok(format!("Installing Synvero v{latest}..."))

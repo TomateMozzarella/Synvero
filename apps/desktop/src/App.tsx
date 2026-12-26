@@ -32,7 +32,7 @@ import type {
   SyncStatistics,
   UpdateCheckResult,
 } from "./lib/ipc.generated";
-import { api, formatBytes, formatEta } from "./lib/api";
+import { api, formatBytes, formatEta, type UpdateProgressEvent } from "./lib/api";
 import { getTranslations } from "./i18n/translations";
 import { JobWizardModal } from "./components/JobWizardModal";
 import { PreviewDrawer } from "./components/PreviewDrawer";
@@ -112,6 +112,7 @@ export default function App() {
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [bannerError, setBannerError] = useState<string | null>(null);
@@ -193,6 +194,12 @@ export default function App() {
 
   const handleInstallUpdate = useCallback(async () => {
     setInstallingUpdate(true);
+    setUpdateProgress({
+      phase: "downloading",
+      downloaded_bytes: 0,
+      total_bytes: null,
+      percent: 0,
+    });
     setBannerError(null);
     setBannerInfo(null);
     try {
@@ -200,6 +207,7 @@ export default function App() {
       setBannerInfo(msg);
     } catch (err) {
       setBannerError(String(err));
+      setUpdateProgress(null);
     } finally {
       setInstallingUpdate(false);
     }
@@ -216,16 +224,25 @@ export default function App() {
   }, [prefsLoaded, prefs.check_updates_on_startup, handleCheckUpdate]);
 
   useEffect(() => {
-    let unlisten: (() => void) | null = null;
+    let unlistenSync: (() => void) | null = null;
+    let unlistenUpdate: (() => void) | null = null;
     void api
       .onSyncProgress((evt) => {
         setLiveProgress((prev) => ({ ...prev, [evt.job_id]: evt }));
       })
       .then((fn) => {
-        unlisten = fn;
+        unlistenSync = fn;
+      });
+    void api
+      .onUpdateProgress((evt) => {
+        setUpdateProgress(evt);
+      })
+      .then((fn) => {
+        unlistenUpdate = fn;
       });
     return () => {
-      if (unlisten) unlisten();
+      if (unlistenSync) unlistenSync();
+      if (unlistenUpdate) unlistenUpdate();
     };
   }, []);
 
@@ -486,28 +503,56 @@ export default function App() {
 
       <main className="no-scrollbar flex-1 overflow-y-auto px-8 py-6">
         {updateInfo?.update_available && (
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-200/80 bg-sky-50/80 px-4 py-2.5 text-xs text-sky-900 backdrop-blur-md dark:border-sky-400/20 dark:bg-sky-500/10 dark:text-sky-200">
-            <span>
-              <strong>{t.updateAvailable}:</strong> Synvero v{updateInfo.latest_version}
-            </span>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                disabled={installingUpdate}
-                onClick={() => void handleInstallUpdate()}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1 font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
-              >
-                {installingUpdate ? t.updatingNow : t.updateNow}
-              </button>
-              <button
-                type="button"
-                onClick={() => void api.openExternalUrl(updateInfo.release_url)}
-                className="inline-flex shrink-0 items-center gap-1 font-semibold text-sky-700 hover:underline dark:text-sky-300"
-              >
-                {t.downloadUpdate}
-                <ExternalLink className="h-3.5 w-3.5" />
-              </button>
+          <div className="mb-4 space-y-2 rounded-xl border border-sky-200/80 bg-sky-50/80 px-4 py-2.5 text-xs text-sky-900 backdrop-blur-md dark:border-sky-400/20 dark:bg-sky-500/10 dark:text-sky-200">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span>
+                <strong>{t.updateAvailable}:</strong> Synvero v{updateInfo.latest_version}
+              </span>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  disabled={installingUpdate}
+                  onClick={() => void handleInstallUpdate()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1 font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
+                >
+                  {installingUpdate ? t.updatingNow : t.updateNow}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void api.openExternalUrl(updateInfo.release_url)}
+                  className="inline-flex shrink-0 items-center gap-1 font-semibold text-sky-700 hover:underline dark:text-sky-300"
+                >
+                  {t.downloadUpdate}
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
+            {updateProgress && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] font-medium">
+                  <span>
+                    {updateProgress.phase === "verifying"
+                      ? t.updatePhaseVerifying
+                      : updateProgress.phase === "installing"
+                        ? t.updatePhaseInstalling
+                        : `${t.updatePhaseDownloading}${
+                            updateProgress.total_bytes
+                              ? ` (${formatBytes(updateProgress.downloaded_bytes)} / ${formatBytes(updateProgress.total_bytes)})`
+                              : updateProgress.downloaded_bytes > 0
+                                ? ` (${formatBytes(updateProgress.downloaded_bytes)})`
+                                : "..."
+                          }`}
+                  </span>
+                  <span>{updateProgress.percent}%</span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-sky-200/70 dark:bg-sky-950/70">
+                  <div
+                    className="h-full rounded-full bg-sky-600 transition-all duration-150 dark:bg-sky-400"
+                    style={{ width: `${Math.max(4, updateProgress.percent)}%` }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -933,8 +978,11 @@ export default function App() {
             diagnostics={diagnostics}
             updateInfo={updateInfo}
             checkingUpdate={checkingUpdate}
+            installingUpdate={installingUpdate}
+            updateProgress={updateProgress}
             onUpdatePrefs={handleUpdatePrefs}
             onCheckUpdate={handleCheckUpdate}
+            onInstallUpdate={handleInstallUpdate}
             onReloadAll={reloadAll}
             onBanner={(info, err) => {
               setBannerInfo(info);

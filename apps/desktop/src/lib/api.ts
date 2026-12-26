@@ -99,7 +99,16 @@ export const api = {
   },
   onSyncProgress: (cb: (event: SyncProgressEvent) => void): Promise<UnlistenFn> =>
     listen<SyncProgressEvent>("synvero://sync-progress", (e) => cb(e.payload)),
+  onUpdateProgress: (cb: (event: UpdateProgressEvent) => void): Promise<UnlistenFn> =>
+    listen<UpdateProgressEvent>("synvero://update-progress", (e) => cb(e.payload)),
 };
+
+export interface UpdateProgressEvent {
+  phase: "downloading" | "verifying" | "installing" | string;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  percent: number;
+}
 
 export function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
