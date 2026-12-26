@@ -18,16 +18,48 @@ pub enum FilterError {
 pub struct PathFilter {
     include: Option<GlobSet>,
     exclude: Option<GlobSet>,
+    /// Negated exclude rules (`!pattern`) that re-include an otherwise excluded file.
+    unexclude: Option<GlobSet>,
     ignored_root_dir: Option<String>,
 }
 
 impl PathFilter {
     pub fn from_config(config: &FilterConfig) -> Result<Self, FilterError> {
+        Self::from_config_with_ignore_lines(config, &[])
+    }
+
+    /// Builds a `PathFilter` combining job config globs with optional `.synveroignore` lines.
+    /// Supports `#` comments and `!pattern` negation rules.
+    pub fn from_config_with_ignore_lines(
+        config: &FilterConfig,
+        ignore_lines: &[String],
+    ) -> Result<Self, FilterError> {
         let include = build_globset(&config.include_globs)?;
-        let exclude = build_globset(&config.exclude_globs)?;
+
+        let mut exclude_patterns = Vec::new();
+        let mut unexclude_patterns = Vec::new();
+
+        for raw in config.exclude_globs.iter().chain(ignore_lines.iter()) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some(neg) = trimmed.strip_prefix('!') {
+                let neg = neg.trim();
+                if !neg.is_empty() {
+                    unexclude_patterns.push(neg.to_string());
+                }
+            } else {
+                exclude_patterns.push(trimmed.to_string());
+            }
+        }
+
+        let exclude = build_globset(&exclude_patterns)?;
+        let unexclude = build_globset(&unexclude_patterns)?;
         Ok(Self {
             include,
             exclude,
+            unexclude,
             ignored_root_dir: None,
         })
     }
@@ -56,9 +88,16 @@ impl PathFilter {
 
         let file_name = relative_path.rsplit('/').next().unwrap_or(relative_path);
 
-        if let Some(exclude) = &self.exclude {
-            if exclude.is_match(relative_path) || exclude.is_match(file_name) {
-                return false;
+        let is_unexcluded = self
+            .unexclude
+            .as_ref()
+            .is_some_and(|set| set.is_match(relative_path) || set.is_match(file_name));
+
+        if !is_unexcluded {
+            if let Some(exclude) = &self.exclude {
+                if exclude.is_match(relative_path) || exclude.is_match(file_name) {
+                    return false;
+                }
             }
         }
 
@@ -129,5 +168,26 @@ mod tests {
         assert!(filter.allows("photos/vacation/01.jpg"));
         assert!(!filter.allows("photos/private/secret.jpg"));
         assert!(!filter.allows("notes/todo.txt"));
+    }
+
+    #[test]
+    fn negation_exceptions_override_excludes_and_ignore_files() {
+        let filter = PathFilter::from_config_with_ignore_lines(
+            &FilterConfig {
+                include_globs: vec![],
+                exclude_globs: vec!["*.log".into(), "!important.log".into()],
+            },
+            &[
+                "# comment line".into(),
+                "build/**".into(),
+                "!build/release.bin".into(),
+            ],
+        )
+        .unwrap();
+
+        assert!(!filter.allows("debug.log"));
+        assert!(filter.allows("important.log"));
+        assert!(!filter.allows("build/temp.o"));
+        assert!(filter.allows("build/release.bin"));
     }
 }

@@ -19,7 +19,19 @@ pub fn run() {
     );
 
     let runtime = Arc::new(RuntimeManager::new(Arc::clone(&service)));
-    runtime.reload_jobs();
+    let initial_prefs = service.get_preferences().unwrap_or_default();
+    let mut daemon_active = false;
+    if initial_prefs.use_background_daemon {
+        if let Ok(status) = synvero_engine::daemon_client::start_daemon(&service.paths().data_dir) {
+            daemon_active = status.running;
+        }
+    } else if synvero_engine::daemon_client::query_daemon_status(&service.paths().data_dir).running
+    {
+        daemon_active = true;
+    }
+    if !daemon_active {
+        runtime.reload_jobs();
+    }
 
     let start_minimized_arg = std::env::args().any(|a| a == "--minimized");
 
@@ -65,8 +77,17 @@ pub fn run() {
                     }
                     "toggle_pause" => {
                         let state = app.state::<AppState>();
-                        let next = !state.runtime.is_paused();
-                        state.runtime.set_paused(next);
+                        let data_dir = &state.service.paths().data_dir;
+                        let daemon = synvero_engine::daemon_client::query_daemon_status(data_dir);
+                        if daemon.running {
+                            let _ = synvero_engine::daemon_client::set_daemon_paused(
+                                data_dir,
+                                !daemon.paused,
+                            );
+                        } else {
+                            let next = !state.runtime.is_paused();
+                            state.runtime.set_paused(next);
+                        }
                     }
                     "quit" => {
                         let state = app.state::<AppState>();
@@ -104,9 +125,9 @@ pub fn run() {
                 commands::apply_window_theme(app.handle(), prefs.theme);
             }
 
-            if start_minimized_arg {
+            if !start_minimized_arg {
                 if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
+                    let _ = window.show();
                 }
             }
 
@@ -115,12 +136,16 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();
-                let close_to_tray = state
-                    .service
-                    .get_preferences()
-                    .map(|p| p.close_to_tray)
-                    .unwrap_or(true);
-                if close_to_tray {
+                let prefs = state.service.get_preferences().unwrap_or_default();
+                let daemon_running = prefs.use_background_daemon
+                    && synvero_engine::daemon_client::query_daemon_status(
+                        &state.service.paths().data_dir,
+                    )
+                    .running;
+                if daemon_running {
+                    // Headless daemon owns background sync; exit UI cleanly to free all WebView2 RAM.
+                    state.runtime.stop_all();
+                } else if prefs.close_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
                 } else {
@@ -152,6 +177,11 @@ pub fn run() {
             commands::list_subdirectories,
             commands::list_archived_versions,
             commands::restore_archived_version,
+            commands::undo_last_run,
+            commands::get_daemon_status,
+            commands::start_daemon,
+            commands::stop_daemon,
+            commands::open_external_url,
             commands::open_in_explorer,
             commands::list_conflicts,
             commands::resolve_conflict,

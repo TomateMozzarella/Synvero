@@ -6,12 +6,13 @@ members = [
     "crates/synvero-state",
     "crates/synvero-engine",
     "crates/synvero-cli",
+    "crates/synvero-daemon",
     "apps/desktop/src-tauri",
     "xtask",
 ]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 license = "MIT"
 

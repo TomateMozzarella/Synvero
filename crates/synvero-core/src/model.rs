@@ -85,6 +85,11 @@ pub enum DeletionPolicy {
         max_versions: u32,
         max_age_days: u32,
     },
+    /// Syncthing-inspired staggered versioning (fine-grained recent -> hourly -> daily -> weekly).
+    StaggeredVersioning {
+        folder_name: String,
+        max_age_days: u32,
+    },
 }
 
 impl Default for DeletionPolicy {
@@ -206,6 +211,9 @@ pub struct JobConfig {
     pub name: String,
     pub source: EndpointConfig,
     pub target: EndpointConfig,
+    /// Optional additional target endpoints (1 source -> multiple targets in a single job).
+    #[serde(default)]
+    pub extra_targets: Vec<EndpointConfig>,
     pub mode: SyncMode,
     #[serde(default)]
     pub compare_method: CompareMethod,
@@ -620,6 +628,9 @@ pub struct AppPreferences {
     pub start_minimized_to_tray: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    /// Delegate background syncing to the standalone headless `synvero-daemon` process.
+    #[serde(default)]
+    pub use_background_daemon: bool,
     #[serde(default = "default_true")]
     pub desktop_toasts: bool,
     #[serde(default)]
@@ -644,6 +655,7 @@ impl Default for AppPreferences {
             start_on_boot: true,
             start_minimized_to_tray: true,
             close_to_tray: true,
+            use_background_daemon: false,
             desktop_toasts: true,
             notification_events: NotificationEventsConfig::default(),
             ntfy: NtfyConfig::default(),
@@ -750,6 +762,16 @@ pub struct DiagnosticsSummary {
     pub latest_log_file: Option<String>,
     pub crash_reports: Vec<String>,
     pub recent_log_lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct DaemonStatus {
+    pub running: bool,
+    pub pid: Option<u32>,
+    #[ts(type = "number")]
+    pub uptime_secs: u64,
+    pub active_jobs: u32,
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -359,6 +359,23 @@ impl SynveroService {
         cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         on_progress: Option<crate::executor::ProgressCallback>,
     ) -> Result<ExecutionResult, EngineError> {
+        self.execute_job_with_options(
+            job_id,
+            allow_guarded_deletions,
+            &[],
+            cancel_flag,
+            on_progress,
+        )
+    }
+
+    pub fn execute_job_with_options(
+        &self,
+        job_id: &str,
+        allow_guarded_deletions: bool,
+        skip_paths: &[String],
+        cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        on_progress: Option<crate::executor::ProgressCallback>,
+    ) -> Result<ExecutionResult, EngineError> {
         let job = self.find_job(job_id)?;
         // Serialize concurrent jobs writing to the same target share or drive.
         let target_lock = self.lock_for_target(&job.target.path);
@@ -403,15 +420,57 @@ impl SynveroService {
             }
         }
 
-        let result = crate::executor::execute_with_endpoints_progress(
+        let mut result = crate::executor::execute_with_endpoints_filtered(
             &job,
             &source_ep,
             &target_ep,
             &self.db,
             allow_guarded_deletions,
-            cancel_flag,
-            on_progress,
+            skip_paths,
+            cancel_flag.clone(),
+            on_progress.clone(),
         );
+
+        // Multi-target fan-out: sync any configured extra targets after the primary target.
+        if let Ok(primary_exec) = &mut result {
+            for extra in &job.extra_targets {
+                if extra.path.trim().is_empty() {
+                    continue;
+                }
+                let extra_lock = self.lock_for_target(&extra.path);
+                let _extra_guard = extra_lock.lock().unwrap();
+                let extra_ep = LocalEndpoint::new(&extra.path);
+                let mut extra_job = job.clone();
+                extra_job.id = format!("{}::extra::{}", job.id, extra.path);
+                extra_job.target = extra.clone();
+                match crate::executor::execute_with_endpoints_filtered(
+                    &extra_job,
+                    &source_ep,
+                    &extra_ep,
+                    &self.db,
+                    allow_guarded_deletions,
+                    skip_paths,
+                    cancel_flag.clone(),
+                    None,
+                ) {
+                    Ok(extra_exec) => {
+                        primary_exec.run.files_copied += extra_exec.run.files_copied;
+                        primary_exec.run.files_updated += extra_exec.run.files_updated;
+                        primary_exec.run.files_deleted += extra_exec.run.files_deleted;
+                        primary_exec.run.bytes_transferred += extra_exec.run.bytes_transferred;
+                        primary_exec.run.error_count += extra_exec.run.error_count;
+                        primary_exec.errors.extend(extra_exec.errors);
+                    }
+                    Err(err) => {
+                        primary_exec.run.error_count += 1;
+                        primary_exec.errors.push(synvero_core::RunErrorItem {
+                            relative_path: extra.path.clone(),
+                            message: err.to_string(),
+                        });
+                    }
+                }
+            }
+        }
 
         match &result {
             Ok(exec) if exec.errors.is_empty() => {
@@ -427,6 +486,44 @@ impl SynveroService {
         }
 
         result
+    }
+
+    /// 1-Click Undo: restores files archived into `.synvero-versions/` during the job's most recent run.
+    pub fn undo_last_run(&self, job_id: &str) -> Result<u32, EngineError> {
+        let job = self.find_job(job_id)?;
+        let runs = self.db.list_runs(Some(job_id), 1)?;
+        let Some(last_run) = runs.first() else {
+            return Ok(0);
+        };
+        let folder = match &job.deletion_policy {
+            synvero_core::DeletionPolicy::Versioning { folder_name, .. }
+            | synvero_core::DeletionPolicy::StaggeredVersioning { folder_name, .. } => {
+                folder_name.as_str()
+            }
+            _ => synvero_core::DEFAULT_VERSIONS_DIR,
+        };
+        let versions = crate::browser::list_archived_versions(&job.target.path, folder);
+        let window_start = last_run.started_at_ms - 5_000;
+        let window_end = last_run.finished_at_ms + 5_000;
+
+        let mut restored = 0u32;
+        let mut seen = std::collections::HashSet::new();
+        for entry in versions {
+            if entry.archived_at_ms >= window_start
+                && entry.archived_at_ms <= window_end
+                && seen.insert(entry.relative_path.clone())
+                && crate::browser::restore_archived_version(
+                    &job.target.path,
+                    folder,
+                    &entry.archived_relative_path,
+                    &entry.relative_path,
+                )
+                .is_ok()
+            {
+                restored += 1;
+            }
+        }
+        Ok(restored)
     }
 
     pub fn get_quick_folders(&self) -> Result<Vec<synvero_core::QuickFolderEntry>, EngineError> {
@@ -445,7 +542,10 @@ impl SynveroService {
     ) -> Result<Vec<synvero_core::ArchivedVersionEntry>, EngineError> {
         let job = self.find_job(job_id)?;
         let folder = match &job.deletion_policy {
-            synvero_core::DeletionPolicy::Versioning { folder_name, .. } => folder_name.as_str(),
+            synvero_core::DeletionPolicy::Versioning { folder_name, .. }
+            | synvero_core::DeletionPolicy::StaggeredVersioning { folder_name, .. } => {
+                folder_name.as_str()
+            }
             _ => synvero_core::DEFAULT_VERSIONS_DIR,
         };
         Ok(crate::browser::list_archived_versions(&job.target.path, folder))
@@ -459,7 +559,10 @@ impl SynveroService {
     ) -> Result<(), EngineError> {
         let job = self.find_job(job_id)?;
         let folder = match &job.deletion_policy {
-            synvero_core::DeletionPolicy::Versioning { folder_name, .. } => folder_name.as_str(),
+            synvero_core::DeletionPolicy::Versioning { folder_name, .. }
+            | synvero_core::DeletionPolicy::StaggeredVersioning { folder_name, .. } => {
+                folder_name.as_str()
+            }
             _ => synvero_core::DEFAULT_VERSIONS_DIR,
         };
         crate::browser::restore_archived_version(
@@ -578,6 +681,7 @@ mod tests {
                     expected_marker_id: Some(marker.marker_id),
                     require_marker: true,
                 },
+                extra_targets: Vec::new(),
                 mode: SyncMode::Mirror,
                 compare_method: CompareMethod::ContentHash,
                 filters: FilterConfig::default(),
@@ -640,6 +744,7 @@ mod tests {
                     expected_marker_id: None,
                     require_marker: false,
                 },
+                extra_targets: Vec::new(),
                 mode: SyncMode::TwoWay,
                 compare_method: CompareMethod::SizeAndTime,
                 filters: FilterConfig::default(),

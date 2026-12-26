@@ -1,8 +1,10 @@
 !macro NSIS_HOOK_PREINSTALL
-  ; Gracefully stop any running Synvero instance (including System Tray) before upgrading.
+  ; Gracefully stop any running Synvero & background daemon instances before upgrading.
   nsExec::ExecToLog 'taskkill /IM synvero.exe /T'
+  nsExec::ExecToLog 'taskkill /IM synvero-daemon.exe /T'
   Sleep 600
   nsExec::ExecToLog 'taskkill /F /IM synvero.exe /T'
+  nsExec::ExecToLog 'taskkill /F /IM synvero-daemon.exe /T'
   Sleep 300
 !macroend
 
@@ -12,10 +14,12 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  ; Stop running Synvero instance before removing binaries.
+  ; Stop running Synvero & background daemon instances before removing binaries.
   nsExec::ExecToLog 'taskkill /IM synvero.exe /T'
+  nsExec::ExecToLog 'taskkill /IM synvero-daemon.exe /T'
   Sleep 600
   nsExec::ExecToLog 'taskkill /F /IM synvero.exe /T'
+  nsExec::ExecToLog 'taskkill /F /IM synvero-daemon.exe /T'
   Sleep 300
 !macroend
 

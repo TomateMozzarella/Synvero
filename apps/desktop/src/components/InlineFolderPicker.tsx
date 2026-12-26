@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowUp, Folder, FolderOpen, HardDrive, Home, Network } from "lucide-react";
+import { ArrowUp, FileText, Folder, FolderOpen, HardDrive, Home, Network } from "lucide-react";
 import type { DirectoryEntry, QuickFolderEntry } from "../lib/ipc.generated";
 import { api } from "../lib/api";
 
@@ -8,6 +8,7 @@ interface Props {
   onChange: (path: string) => void;
   placeholder: string;
   browseLabel: string;
+  pickFileLabel?: string;
   emptyDirLabel: string;
 }
 
@@ -28,6 +29,7 @@ export function InlineFolderPicker({
   onChange,
   placeholder,
   browseLabel,
+  pickFileLabel,
   emptyDirLabel,
 }: Props) {
   const [quickFolders, setQuickFolders] = useState<QuickFolderEntry[]>([]);
@@ -71,6 +73,11 @@ export function InlineFolderPicker({
     if (picked) onChange(picked);
   };
 
+  const handlePickFile = async () => {
+    const picked = await api.pickFile();
+    if (picked) onChange(picked);
+  };
+
   const up = parentPath(value);
 
   return (
@@ -100,6 +107,16 @@ export function InlineFolderPicker({
           <FolderOpen className="h-4 w-4 text-sky-500" />
           {browseLabel}
         </button>
+        {pickFileLabel && (
+          <button
+            type="button"
+            onClick={() => void handlePickFile()}
+            className="inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+          >
+            <FileText className="h-4 w-4 text-sky-500" />
+            {pickFileLabel}
+          </button>
+        )}
       </div>
 
       {quickFolders.length > 0 && (

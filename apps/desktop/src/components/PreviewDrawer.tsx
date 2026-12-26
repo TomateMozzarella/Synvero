@@ -13,7 +13,7 @@ interface Props {
   plan: SyncPlan;
   executing: boolean;
   onClose: () => void;
-  onExecute: (allowGuardedDeletions: boolean) => Promise<void>;
+  onExecute: (allowGuardedDeletions: boolean, skipPaths: string[]) => Promise<void>;
 }
 
 type ActionFilter = "all" | "copy" | "update" | "delete";
@@ -26,7 +26,12 @@ function matchesFilter(action: ActionKind, filter: ActionFilter): boolean {
   if (filter === "all") return true;
   if (filter === "copy") return action === "copy_to_target" || action === "copy_to_source";
   if (filter === "update") {
-    return action === "update_target" || action === "update_source" || action === "keep_both";
+    return (
+      action === "update_target" ||
+      action === "update_source" ||
+      action === "keep_both" ||
+      action === "rename_on_target"
+    );
   }
   return action === "delete_from_target" || action === "delete_from_source";
 }
@@ -43,6 +48,7 @@ export function PreviewDrawer({
   const [actionFilter, setActionFilter] = useState<ActionFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [scrollTop, setScrollTop] = useState(0);
+  const [skippedPaths, setSkippedPaths] = useState<Set<string>>(() => new Set());
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -53,6 +59,16 @@ export function PreviewDrawer({
     });
   }, [plan.items, actionFilter, searchQuery]);
 
+  const toggleSkip = (relPath: string) => {
+    setSkippedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(relPath)) next.delete(relPath);
+      else next.add(relPath);
+      return next;
+    });
+  };
+
+  const selectedCount = Math.max(0, plan.items.length - skippedPaths.size);
   const totalHeight = filteredItems.length * ROW_HEIGHT;
   const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
   const endIdx = Math.min(
@@ -61,7 +77,7 @@ export function PreviewDrawer({
   );
   const visibleSlice = filteredItems.slice(startIdx, endIdx);
 
-  const canRun = plan.summary.total_actions > 0 && !executing;
+  const canRun = selectedCount > 0 && !executing;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-xs">
@@ -131,14 +147,30 @@ export function PreviewDrawer({
                 { value: "delete", label: t.deleteCount },
               ]}
             />
-            <ExpandableSearch
-              value={searchQuery}
-              onChange={(v) => {
-                setSearchQuery(v);
-                setScrollTop(0);
-              }}
-              placeholder={t.searchFiles}
-            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSkippedPaths(new Set())}
+                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                {t.selectAll}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSkippedPaths(new Set(plan.items.map((i) => i.relative_path)))}
+                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                {t.selectNone}
+              </button>
+              <ExpandableSearch
+                value={searchQuery}
+                onChange={(v) => {
+                  setSearchQuery(v);
+                  setScrollTop(0);
+                }}
+                placeholder={t.searchFiles}
+              />
+            </div>
           </div>
         )}
 
@@ -160,6 +192,7 @@ export function PreviewDrawer({
               <div style={{ height: totalHeight, position: "relative" }}>
                 {visibleSlice.map((item, offset) => {
                   const idx = startIdx + offset;
+                  const skipped = skippedPaths.has(item.relative_path);
                   return (
                     <div
                       key={item.relative_path}
@@ -170,14 +203,24 @@ export function PreviewDrawer({
                         right: 0,
                         height: ROW_HEIGHT,
                       }}
-                      className="flex items-center justify-between gap-3 border-b border-slate-100 px-3.5 text-xs dark:border-slate-800"
+                      className={`flex items-center justify-between gap-3 border-b border-slate-100 px-3.5 text-xs dark:border-slate-800 ${
+                        skipped ? "opacity-45" : ""
+                      }`}
                     >
-                      <div className="min-w-0">
-                        <div className="truncate font-mono text-slate-800 dark:text-slate-200">
-                          {item.relative_path}
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+                        <input
+                          type="checkbox"
+                          checked={!skipped}
+                          onChange={() => toggleSkip(item.relative_path)}
+                          className="h-4 w-4 shrink-0 rounded border-slate-300 accent-sky-600 dark:border-slate-700"
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate font-mono text-slate-800 dark:text-slate-200">
+                            {item.relative_path}
+                          </div>
+                          <div className="truncate text-[11px] text-slate-500">{item.reason}</div>
                         </div>
-                        <div className="truncate text-[11px] text-slate-500">{item.reason}</div>
-                      </div>
+                      </label>
                       <span
                         className={`shrink-0 rounded-full px-2.5 py-0.5 font-medium ${
                           item.action === "delete_from_target" || item.action === "delete_from_source"
@@ -199,35 +242,40 @@ export function PreviewDrawer({
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-6 py-4 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-xl px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            {t.close}
-          </button>
-          {plan.safety.blocked ? (
-            <HoldToConfirmButton
-              disabled={!canRun}
-              label={t.holdToExecute}
-              holdingLabel={t.holdToExecute}
-              durationMs={1100}
-              icon={<ShieldAlert className="h-4 w-4" />}
-              onConfirm={() => void onExecute(true)}
-              className="inline-flex items-center rounded-xl border border-rose-500/40 bg-rose-600/10 px-4 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-600/15 dark:text-rose-300"
-            />
-          ) : (
+        <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-6 py-4 dark:border-slate-800">
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            {plan.items.length > 0 && `${selectedCount} / ${plan.items.length} ${t.selectedCount}`}
+          </div>
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={!canRun}
-              onClick={() => void onExecute(false)}
-              className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+              onClick={onClose}
+              className="rounded-xl px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
             >
-              <Play className="h-4 w-4" />
-              {executing ? t.executing : t.executePlan}
+              {t.close}
             </button>
-          )}
+            {plan.safety.blocked ? (
+              <HoldToConfirmButton
+                disabled={!canRun}
+                label={t.holdToExecute}
+                holdingLabel={t.holdToExecute}
+                durationMs={1100}
+                icon={<ShieldAlert className="h-4 w-4" />}
+                onConfirm={() => void onExecute(true, Array.from(skippedPaths))}
+                className="inline-flex items-center rounded-xl border border-rose-500/40 bg-rose-600/10 px-4 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-600/15 dark:text-rose-300"
+              />
+            ) : (
+              <button
+                type="button"
+                disabled={!canRun}
+                onClick={() => void onExecute(false, Array.from(skippedPaths))}
+                className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+              >
+                <Play className="h-4 w-4" />
+                {executing ? t.executing : t.executePlan}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

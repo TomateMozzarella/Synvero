@@ -2,6 +2,21 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.7.0] - 2026-12-26
+
+### Added
+- **Headless Background Daemon (`synvero-daemon`):** Standalone Rust background daemon (`~10–20 MB RAM`) controlled over authenticated local loopback IPC, bundled in both the Windows NSIS installer and Portable ZIP. Enable it in *Settings → General* so closing the Synvero window frees 100% of WebView2 UI memory while real-time & scheduled sync continue running seamlessly.
+- **Single-File Synchronization:** Synchronize individual files (e.g., KeePass databases or config files) in addition to full directories, with a dedicated **File** picker button right next to **Browse** in the Job Wizard.
+- **Help & About Synvero Modal:** New sidebar modal with version info, 2×2 GitHub Quick Links (*Project*, *Changelog*, *Updates*, *Documentation*), and collapsible Quick Guide accordions in English and German.
+- **Staggered File Versioning:** Syncthing-inspired time-bucketed retention (`DeletionPolicy::StaggeredVersioning`) that automatically keeps recent hourly, daily, weekly, and monthly snapshots in `.synvero-versions/`.
+- **1-Click Run Undo & Per-File Preview Selection:** Uncheck individual files in the *Sync Preview* drawer to skip them for a run, and click **Undo** in *Activity* to restore archived files from the most recent run.
+- **Filter Upgrades & Multi-Target Jobs:** Automatic `.synveroignore` loading from source roots, `!pattern` negation exceptions, one-click filter presets (*Dev Projects*, *Windows Temp*, *Office Locks*), and optional *Additional Targets* to fan out one source to multiple destinations.
+
+### Fixed & Polished
+- **Instant Windows 11 Dark Titlebar Matching App Background:** Applies `DWMWA_USE_IMMERSIVE_DARK_MODE` + `DWMWA_CAPTION_COLOR` (`#10151e` Dark / `#eef3f9` Light) before the window is first shown — eliminating the white startup flash and matching the exact Synvero canvas color.
+- **Working "Download on GitHub" & External Links:** Replaced WebView2-blocked `<a target="_blank">` links with a safe `open_external_url` Tauri command restricted to official Synvero GitHub URLs.
+- **Clearer Folder Picker Label:** Renamed the system folder picker button from *"Dialog"* to **"Browse"** (EN) / **"Durchsuchen"** (DE).
+
 ## [0.6.1] - 2026-12-26
 
 ### Fixed & Polished

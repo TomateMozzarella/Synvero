@@ -38,6 +38,7 @@ MOCK_INIT_SCRIPT = r"""
     start_on_boot: true,
     start_minimized_to_tray: false,
     close_to_tray: true,
+    use_background_daemon: true,
     desktop_toasts: true,
     notification_events: {
       on_error: true,
@@ -261,11 +262,18 @@ MOCK_INIT_SCRIPT = r"""
       switch (cmd) {
         case "get_app_info":
           return {
-            version: "0.6.1",
+            version: "0.7.0",
             portable_mode: false,
             config_path: "C:\\Users\\Alex\\AppData\\Roaming\\Synvero\\config.toml",
             data_dir: "C:\\Users\\Alex\\AppData\\Local\\Synvero",
             logs_dir: "C:\\Users\\Alex\\AppData\\Local\\Synvero\\logs",
+          };
+        case "get_daemon_status":
+          return {
+            running: true,
+            pid: 4812,
+            paused: false,
+            active_jobs: 3,
           };
         case "get_preferences":
           return prefs;
@@ -283,20 +291,20 @@ MOCK_INIT_SCRIPT = r"""
         case "get_diagnostics":
           return {
             logs_dir: "C:\\Users\\Alex\\AppData\\Local\\Synvero\\logs",
-            latest_log_file: "synvero.2026-12-25.log",
+            latest_log_file: "synvero.2026-12-26.log",
             crash_reports: [],
             recent_log_lines: [
-              "2026-12-25T21:58:01Z INFO synvero_engine::runtime: Watching C:\\Users\\Alex\\Documents",
-              "2026-12-25T21:58:09Z INFO synvero_engine::executor: Sync completed (20 files, 46.0 MB)",
-              "2026-12-25T22:01:14Z WARN synvero_engine::runtime: Target \\\\NAS\\Sync\\Projects offline; retrying in 15s",
+              "2026-12-26T09:05:01Z INFO synvero_daemon: Listening on 127.0.0.1:49218 (3 active jobs)",
+              "2026-12-26T09:05:09Z INFO synvero_engine::executor: Sync completed (20 files, 46.0 MB)",
+              "2026-12-26T09:08:14Z WARN synvero_engine::runtime: Target \\\\NAS\\Sync\\Projects offline; retrying in 15s",
             ],
           };
         case "check_for_updates":
           return {
-            current_version: "0.6.0",
-            latest_version: "0.6.0",
+            current_version: "0.7.0",
+            latest_version: "0.7.0",
             update_available: false,
-            release_url: "https://github.com/TomateMozzarella/Synvero/releases/tag/v0.6.0",
+            release_url: "https://github.com/TomateMozzarella/Synvero/releases/tag/v0.7.0",
             release_notes: "",
           };
         case "list_conflicts":

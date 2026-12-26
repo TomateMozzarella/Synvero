@@ -185,6 +185,7 @@ mod tests {
                 expected_marker_id: Some("nas-docs".into()),
                 require_marker: true,
             },
+            extra_targets: Vec::new(),
             mode: SyncMode::Update,
             compare_method: CompareMethod::SizeAndTime,
             filters: FilterConfig::default(),

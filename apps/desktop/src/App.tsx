@@ -4,11 +4,13 @@ import {
   AlertTriangle,
   ExternalLink,
   Eye,
+  HelpCircle,
   LayoutDashboard,
   Pause,
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Settings,
   Square,
 } from "lucide-react";
@@ -35,6 +37,7 @@ import { PreviewDrawer } from "./components/PreviewDrawer";
 import { SettingsView } from "./components/SettingsView";
 import { VersionsModal } from "./components/VersionsModal";
 import { OnboardingModal } from "./components/OnboardingModal";
+import { HelpAboutModal } from "./components/HelpAboutModal";
 import { JobActionMenu } from "./components/JobActionMenu";
 import { SegmentedTabs } from "./components/SegmentedTabs";
 import { ExpandableSearch } from "./components/ExpandableSearch";
@@ -50,6 +53,7 @@ const DEFAULT_PREFS: AppPreferences = {
   start_on_boot: true,
   start_minimized_to_tray: true,
   close_to_tray: true,
+  use_background_daemon: false,
   desktop_toasts: true,
   notification_events: {
     on_error: true,
@@ -110,6 +114,8 @@ export default function App() {
   const [lastTransferErrors, setLastTransferErrors] = useState<RunErrorItem[]>([]);
 
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [undoingJobId, setUndoingJobId] = useState<string | null>(null);
   const [editingJob, setEditingJob] = useState<JobConfig | null>(null);
   const [activePreview, setActivePreview] = useState<{ job: JobConfig; plan: SyncPlan } | null>(
     null
@@ -247,13 +253,17 @@ export default function App() {
     }
   };
 
-  const handleExecute = async (job: JobConfig, allowGuardedDeletions: boolean) => {
+  const handleExecute = async (
+    job: JobConfig,
+    allowGuardedDeletions: boolean,
+    skipPaths?: string[]
+  ) => {
     setExecutingJobId(job.id);
     setBannerError(null);
     setBannerInfo(null);
     setLastTransferErrors([]);
     try {
-      const res = await api.executeJob(job.id, allowGuardedDeletions);
+      const res = await api.executeJob(job.id, allowGuardedDeletions, skipPaths);
       if (res.errors.length > 0) {
         setLastTransferErrors(res.errors);
       }
@@ -268,6 +278,21 @@ export default function App() {
         delete copy[job.id];
         return copy;
       });
+    }
+  };
+
+  const handleUndoLastRun = async (jobId: string) => {
+    setUndoingJobId(jobId);
+    setBannerError(null);
+    setBannerInfo(null);
+    try {
+      const restored = await api.undoLastRun(jobId);
+      setBannerInfo(`${t.undoSuccess} (${restored})`);
+      await reloadAll();
+    } catch (err) {
+      setBannerError(String(err));
+    } finally {
+      setUndoingJobId(null);
     }
   };
 
@@ -418,11 +443,22 @@ export default function App() {
           ))}
         </nav>
 
-        {appInfo && (
-          <div className="glass-surface truncate whitespace-nowrap rounded-xl px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
-            v{appInfo.version} · {appInfo.portable_mode ? "Portable" : "Installed"}
-          </div>
-        )}
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={() => setHelpOpen(true)}
+            className="flex w-full items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-900/5 dark:text-slate-300 dark:hover:bg-white/[0.06]"
+          >
+            <HelpCircle className="h-4 w-4 shrink-0" />
+            <span>{t.navHelp}</span>
+          </button>
+
+          {appInfo && (
+            <div className="glass-surface truncate whitespace-nowrap rounded-xl px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
+              v{appInfo.version} · {appInfo.portable_mode ? "Portable" : "Installed"}
+            </div>
+          )}
+        </div>
       </aside>
 
       <main className="no-scrollbar flex-1 overflow-y-auto px-8 py-6">
@@ -431,15 +467,14 @@ export default function App() {
             <span>
               <strong>{t.updateAvailable}:</strong> Synvero v{updateInfo.latest_version}
             </span>
-            <a
-              href={updateInfo.release_url}
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
+              onClick={() => void api.openExternalUrl(updateInfo.release_url)}
               className="inline-flex shrink-0 items-center gap-1 font-semibold text-sky-700 hover:underline dark:text-sky-300"
             >
               {t.downloadUpdate}
               <ExternalLink className="h-3.5 w-3.5" />
-            </a>
+            </button>
           </div>
         )}
 
@@ -821,6 +856,7 @@ export default function App() {
                       <th className="px-4 py-3 font-medium">+ / ↻ / 🗑</th>
                       <th className="px-4 py-3 font-medium">Data</th>
                       <th className="px-4 py-3 font-medium">Time</th>
+                      <th className="px-4 py-3 text-right font-medium" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200/60 dark:divide-white/[0.06]">
@@ -834,6 +870,17 @@ export default function App() {
                         <td className="px-4 py-3">{formatBytes(run.bytes_transferred)}</td>
                         <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
                           {new Date(run.finished_at_ms).toLocaleString()}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            disabled={undoingJobId === run.job_id}
+                            onClick={() => void handleUndoLastRun(run.job_id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            {t.undoLastRun}
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -886,7 +933,9 @@ export default function App() {
           plan={activePreview.plan}
           executing={executingJobId === activePreview.job.id}
           onClose={() => setActivePreview(null)}
-          onExecute={(allowGuarded) => handleExecute(activePreview.job, allowGuarded)}
+          onExecute={(allowGuarded, skipPaths) =>
+            handleExecute(activePreview.job, allowGuarded, skipPaths)
+          }
         />
       )}
 
@@ -896,6 +945,14 @@ export default function App() {
           jobId={versionsJob.id}
           jobName={versionsJob.name}
           onClose={() => setVersionsJob(null)}
+        />
+      )}
+
+      {helpOpen && (
+        <HelpAboutModal
+          language={prefs.language}
+          version={appInfo?.version ?? "0.7.0"}
+          onClose={() => setHelpOpen(false)}
         />
       )}
     </div>

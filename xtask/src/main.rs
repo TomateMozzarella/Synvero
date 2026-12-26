@@ -5,12 +5,13 @@ use std::path::PathBuf;
 use synvero_core::{
     ActionKind, AppInfo, AppPreferences, ArchivedVersionEntry, BaselineEntry, CompareMethod,
     ConfigExportScope, ConflictKind, ConflictPolicy, ConflictRecord, ConflictResolution,
-    DeletionGuardConfig, DeletionPolicy, DiagnosticsSummary, DirectoryEntry, EmailConfig,
-    EndpointConfig, ExecutionResult, FileEntry, FilterConfig, GotifyConfig, HooksConfig, JobConfig,
-    JobOverview, LanguagePreference, NotificationEventsConfig, NtfyConfig, PlanItem, PlanSummary,
-    ProbeStatus, QuickFolderEntry, RunErrorItem, RunRecord, RunStatus, RuntimeJobPhase,
-    RuntimeJobSnapshot, SafetyCheck, SyncMode, SyncPlan, SyncProgressEvent, ThemePreference,
-    TransferConfig, TriggerConfig, UpdateCheckResult, WebhookConfig, WebhookFormat,
+    DaemonStatus, DeletionGuardConfig, DeletionPolicy, DiagnosticsSummary, DirectoryEntry,
+    EmailConfig, EndpointConfig, ExecutionResult, FileEntry, FilterConfig, GotifyConfig,
+    HooksConfig, JobConfig, JobOverview, LanguagePreference, NotificationEventsConfig, NtfyConfig,
+    PlanItem, PlanSummary, ProbeStatus, QuickFolderEntry, RunErrorItem, RunRecord, RunStatus,
+    RuntimeJobPhase, RuntimeJobSnapshot, SafetyCheck, SyncMode, SyncPlan, SyncProgressEvent,
+    ThemePreference, TransferConfig, TriggerConfig, UpdateCheckResult, WebhookConfig,
+    WebhookFormat,
 };
 use ts_rs::TS;
 
@@ -61,6 +62,7 @@ fn render_ts() -> String {
         RuntimeJobPhase::decl(),
         RuntimeJobSnapshot::decl(),
         DiagnosticsSummary::decl(),
+        DaemonStatus::decl(),
         JobOverview::decl(),
     ];
 

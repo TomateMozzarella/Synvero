@@ -8,6 +8,7 @@ import type {
   ConfigExportScope,
   ConflictRecord,
   ConflictResolution,
+  DaemonStatus,
   DiagnosticsSummary,
   DirectoryEntry,
   ExecutionResult,
@@ -38,8 +39,12 @@ export const api = {
       markerId: markerId ?? null,
     }),
   previewJob: (jobId: string) => invoke<SyncPlan>("preview_job", { jobId }),
-  executeJob: (jobId: string, allowGuardedDeletions: boolean) =>
-    invoke<ExecutionResult>("execute_job", { jobId, allowGuardedDeletions }),
+  executeJob: (jobId: string, allowGuardedDeletions: boolean, skipPaths?: string[]) =>
+    invoke<ExecutionResult>("execute_job", {
+      jobId,
+      allowGuardedDeletions,
+      skipPaths: skipPaths && skipPaths.length > 0 ? skipPaths : null,
+    }),
   cancelJob: (jobId: string) => invoke<boolean>("cancel_job", { jobId }),
   listRuns: (jobId?: string | null, limit = 50) =>
     invoke<RunRecord[]>("list_runs", { jobId: jobId ?? null, limit }),
@@ -67,6 +72,11 @@ export const api = {
       archivedRelativePath,
       originalRelativePath,
     }),
+  undoLastRun: (jobId: string) => invoke<number>("undo_last_run", { jobId }),
+  getDaemonStatus: () => invoke<DaemonStatus>("get_daemon_status"),
+  startDaemon: () => invoke<DaemonStatus>("start_daemon"),
+  stopDaemon: () => invoke<void>("stop_daemon"),
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
   listConflicts: (jobId?: string | null) =>
     invoke<ConflictRecord[]>("list_conflicts", { jobId: jobId ?? null }),
@@ -74,6 +84,10 @@ export const api = {
     invoke<void>("resolve_conflict", { conflictId, resolution }),
   pickDirectory: async (): Promise<string | null> => {
     const selected = await open({ directory: true, multiple: false });
+    return typeof selected === "string" ? selected : null;
+  },
+  pickFile: async (): Promise<string | null> => {
+    const selected = await open({ directory: false, multiple: false });
     return typeof selected === "string" ? selected : null;
   },
   onSyncProgress: (cb: (event: SyncProgressEvent) => void): Promise<UnlistenFn> =>

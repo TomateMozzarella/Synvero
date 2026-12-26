@@ -11,7 +11,7 @@ export type FilterConfig = { include_globs: Array<string>, exclude_globs: Array<
 
 export type DeletionGuardConfig = { enabled: boolean, max_delete_count: number, max_delete_percent: number, };
 
-export type DeletionPolicy = { "policy": "permanent" } | { "policy": "recycle_bin" } | { "policy": "versioning", folder_name: string, max_versions: number, max_age_days: number, };
+export type DeletionPolicy = { "policy": "permanent" } | { "policy": "recycle_bin" } | { "policy": "versioning", folder_name: string, max_versions: number, max_age_days: number, } | { "policy": "staggered_versioning", folder_name: string, max_age_days: number, };
 
 export type TransferConfig = { 
 /**
@@ -73,7 +73,11 @@ on_error_command: string | null, };
 
 export type ConflictPolicy = "manual" | "keep_newest" | "keep_source" | "keep_target" | "keep_both";
 
-export type JobConfig = { id: string, name: string, source: EndpointConfig, target: EndpointConfig, mode: SyncMode, compare_method: CompareMethod, filters: FilterConfig, deletion_guard: DeletionGuardConfig, deletion_policy: DeletionPolicy, transfer: TransferConfig, trigger: TriggerConfig, conflict_policy: ConflictPolicy, hooks: HooksConfig, 
+export type JobConfig = { id: string, name: string, source: EndpointConfig, target: EndpointConfig, 
+/**
+ * Optional additional target endpoints (1 source -> multiple targets in a single job).
+ */
+extra_targets: Array<EndpointConfig>, mode: SyncMode, compare_method: CompareMethod, filters: FilterConfig, deletion_guard: DeletionGuardConfig, deletion_policy: DeletionPolicy, transfer: TransferConfig, trigger: TriggerConfig, conflict_policy: ConflictPolicy, hooks: HooksConfig, 
 /**
  * Minimum free disk space required on the target in MB (0 = disabled).
  */
@@ -153,7 +157,11 @@ export type EmailConfig = { enabled: boolean, smtp_host: string, smtp_port: numb
  */
 password_configured: boolean, };
 
-export type AppPreferences = { language: LanguagePreference, theme: ThemePreference, onboarding_completed: boolean, check_updates_on_startup: boolean, start_on_boot: boolean, start_minimized_to_tray: boolean, close_to_tray: boolean, desktop_toasts: boolean, notification_events: NotificationEventsConfig, ntfy: NtfyConfig, gotify: GotifyConfig, webhook: WebhookConfig, email: EmailConfig, };
+export type AppPreferences = { language: LanguagePreference, theme: ThemePreference, onboarding_completed: boolean, check_updates_on_startup: boolean, start_on_boot: boolean, start_minimized_to_tray: boolean, close_to_tray: boolean, 
+/**
+ * Delegate background syncing to the standalone headless `synvero-daemon` process.
+ */
+use_background_daemon: boolean, desktop_toasts: boolean, notification_events: NotificationEventsConfig, ntfy: NtfyConfig, gotify: GotifyConfig, webhook: WebhookConfig, email: EmailConfig, };
 
 export type AppInfo = { version: string, portable_mode: boolean, config_path: string, data_dir: string, logs_dir: string, };
 
@@ -174,6 +182,8 @@ export type RuntimeJobPhase = { "phase": "manual_only" } | { "phase": "watching"
 export type RuntimeJobSnapshot = { job_id: string, phase: RuntimeJobPhase, last_event_ms: number | null, };
 
 export type DiagnosticsSummary = { logs_dir: string, latest_log_file: string | null, crash_reports: Array<string>, recent_log_lines: Array<string>, };
+
+export type DaemonStatus = { running: boolean, pid: number | null, uptime_secs: number, active_jobs: number, paused: boolean, };
 
 export type JobOverview = { job: JobConfig, source_probe: ProbeStatus, target_probe: ProbeStatus, last_run: RunRecord | null, runtime: RuntimeJobSnapshot, open_conflicts: number, };
 

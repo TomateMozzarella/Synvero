@@ -87,6 +87,9 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
   const [excludesText, setExcludesText] = useState(
     (initialJob?.filters.exclude_globs ?? DEFAULT_EXCLUDES).join("\n")
   );
+  const [extraTargetsText, setExtraTargetsText] = useState(
+    (initialJob?.extra_targets ?? []).map((e) => e.path).join("\n")
+  );
   const [guardEnabled, setGuardEnabled] = useState(initialJob?.deletion_guard.enabled ?? true);
   const [maxDeleteCount, setMaxDeleteCount] = useState(
     initialJob?.deletion_guard.max_delete_count ?? 100
@@ -101,14 +104,18 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
     max_versions: 5,
     max_age_days: 30,
   };
-  const [policyType, setPolicyType] = useState<"versioning" | "recycle_bin" | "permanent">(
-    initialPolicy.policy
-  );
+  const [policyType, setPolicyType] = useState<
+    "versioning" | "staggered_versioning" | "recycle_bin" | "permanent"
+  >(initialPolicy.policy);
   const [maxVersions, setMaxVersions] = useState(
     initialPolicy.policy === "versioning" ? initialPolicy.max_versions : 5
   );
   const [maxAgeDays, setMaxAgeDays] = useState(
-    initialPolicy.policy === "versioning" ? initialPolicy.max_age_days : 30
+    initialPolicy.policy === "versioning"
+      ? initialPolicy.max_age_days
+      : initialPolicy.policy === "staggered_versioning"
+        ? initialPolicy.max_age_days
+        : 30
   );
 
   const [concurrency, setConcurrency] = useState(initialJob?.transfer.concurrency ?? 4);
@@ -126,12 +133,28 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
   const buildDeletionPolicy = (): DeletionPolicy => {
     if (policyType === "recycle_bin") return { policy: "recycle_bin" };
     if (policyType === "permanent") return { policy: "permanent" };
+    if (policyType === "staggered_versioning") {
+      return {
+        policy: "staggered_versioning",
+        folder_name: ".synvero-versions",
+        max_age_days: Math.max(0, Number(maxAgeDays) || 365),
+      };
+    }
     return {
       policy: "versioning",
       folder_name: ".synvero-versions",
       max_versions: Math.max(1, Number(maxVersions) || 5),
       max_age_days: Math.max(0, Number(maxAgeDays) || 30),
     };
+  };
+
+  const applyFilterPreset = (patterns: string[]) => {
+    const existing = excludesText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const merged = Array.from(new Set([...existing, ...patterns]));
+    setExcludesText(merged.join("\n"));
   };
 
   const buildTrigger = (): TriggerConfig => {
@@ -180,6 +203,16 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
         .map((s) => s.trim())
         .filter(Boolean);
 
+      const extraTargets = extraTargetsText
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((path) => ({
+          path,
+          expected_marker_id: null,
+          require_marker: false,
+        }));
+
       const bw = Number(bandwidthKbps) || 0;
       const job: JobConfig = {
         id: initialJob?.id ?? "",
@@ -194,6 +227,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
           expected_marker_id: resolvedMarkerId,
           require_marker: requireMarker,
         },
+        extra_targets: extraTargets,
         mode,
         compare_method: compareMethod,
         filters: {
@@ -346,6 +380,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                     onChange={setSourcePath}
                     placeholder="C:\Users\Name\Documents"
                     browseLabel={t.browse}
+                    pickFileLabel={t.pickFile}
                     emptyDirLabel={t.emptyDir}
                   />
                 ) : (
@@ -354,6 +389,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                     onChange={setTargetPath}
                     placeholder="\\NAS\Backup\Documents"
                     browseLabel={t.browse}
+                    pickFileLabel={t.pickFile}
                     emptyDirLabel={t.emptyDir}
                   />
                 )}
@@ -562,10 +598,11 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                 <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
                   {t.deletionPolicy}
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   {(
                     [
                       ["versioning", t.policyVersioning],
+                      ["staggered_versioning", t.policyStaggered],
                       ["recycle_bin", t.policyRecycleBin],
                       ["permanent", t.policyPermanent],
                     ] as const
@@ -608,6 +645,19 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                         className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
                       />
                     </div>
+                  </div>
+                )}
+                {policyType === "staggered_versioning" && (
+                  <div className="mt-3">
+                    <label className="mb-1 block text-xs text-slate-500">{t.maxAgeDays}</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={3650}
+                      value={maxAgeDays}
+                      onChange={(e) => setMaxAgeDays(Number(e.target.value))}
+                      className="w-40 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    />
                   </div>
                 )}
               </div>
@@ -785,11 +835,51 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-xs text-slate-500">{t.excludeGlobs}</label>
+                      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-xs text-slate-500">{t.excludeGlobs}</label>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              applyFilterPreset(["node_modules/**", "target/**", ".git/**", "dist/**"])
+                            }
+                            className="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                          >
+                            + {t.presetDev}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              applyFilterPreset(["Thumbs.db", "desktop.ini", "*.tmp", "$RECYCLE.BIN/**"])
+                            }
+                            className="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                          >
+                            + {t.presetWindows}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyFilterPreset(["~$*", "*.lck", "*.lock"])}
+                            className="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                          >
+                            + {t.presetOffice}
+                          </button>
+                        </div>
+                      </div>
                       <textarea
                         rows={3}
                         value={excludesText}
                         onChange={(e) => setExcludesText(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white p-2 font-mono text-xs outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-500">{t.extraTargets}</label>
+                      <textarea
+                        rows={2}
+                        value={extraTargetsText}
+                        onChange={(e) => setExtraTargetsText(e.target.value)}
+                        placeholder="E:\SecondaryBackup\Documents"
                         className="w-full rounded-lg border border-slate-300 bg-white p-2 font-mono text-xs outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950"
                       />
                     </div>

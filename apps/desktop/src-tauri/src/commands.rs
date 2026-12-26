@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use synvero_core::{
     AppInfo, AppPreferences, ArchivedVersionEntry, ConfigExportScope, ConflictRecord,
-    ConflictResolution, DiagnosticsSummary, DirectoryEntry, ExecutionResult, JobConfig,
-    JobOverview, QuickFolderEntry, RunRecord, SyncPlan, ThemePreference, UpdateCheckResult,
+    ConflictResolution, DaemonStatus, DiagnosticsSummary, DirectoryEntry, ExecutionResult,
+    JobConfig, JobOverview, QuickFolderEntry, RunRecord, SyncPlan, ThemePreference,
+    UpdateCheckResult,
 };
 use synvero_engine::notifications::{
     test_provider, SECRET_GOTIFY_TOKEN, SECRET_SMTP_PASSWORD,
@@ -29,6 +30,80 @@ pub(crate) fn apply_window_theme(app: &AppHandle, theme: ThemePreference) {
             ThemePreference::System => None,
         };
         let _ = window.set_theme(native_theme);
+
+        #[cfg(windows)]
+        {
+            let is_dark = match theme {
+                ThemePreference::Dark => true,
+                ThemePreference::Light => false,
+                ThemePreference::System => matches!(window.theme(), Ok(Theme::Dark)),
+            };
+            if let Ok(hwnd) = window.hwnd() {
+                apply_windows_dwm_caption(hwnd.0 as isize, is_dark);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn apply_windows_dwm_caption(hwnd: isize, is_dark: bool) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            dw_attribute: u32,
+            pv_attribute: *const std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: isize,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+    }
+
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_CAPTION_COLOR: u32 = 35;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+
+    let dark_val: u32 = u32::from(is_dark);
+    // COLORREF is 0x00BBGGRR: Dark #10151e -> 0x001E1510, Light #eef3f9 -> 0x00F9F3EE
+    let caption_color: u32 = if is_dark { 0x001E_1510 } else { 0x00F9_F3EE };
+
+    // SAFETY: `hwnd` is the live main window HWND and pointers refer to stack u32 values.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark_val as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            (&caption_color as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
     }
 }
 
@@ -53,6 +128,15 @@ pub fn update_preferences(
         synvero_state::sync_autostart(prefs.start_on_boot, prefs.start_minimized_to_tray)
     {
         tracing::warn!(error = %err, "Failed to update OS autostart entry");
+    }
+    let data_dir = state.service.paths().data_dir.clone();
+    if prefs.use_background_daemon {
+        if synvero_engine::daemon_client::start_daemon(&data_dir).is_ok() {
+            state.runtime.stop_all();
+        }
+    } else if synvero_engine::daemon_client::query_daemon_status(&data_dir).running {
+        let _ = synvero_engine::daemon_client::stop_daemon(&data_dir);
+        state.runtime.reload_jobs();
     }
     state
         .service
@@ -103,17 +187,26 @@ pub async fn list_job_overviews(state: State<'_, AppState>) -> Result<Vec<JobOve
     .map_err(|e| format!("task join error: {e}"))?
 }
 
+fn reload_active_scheduler(state: &AppState) {
+    let data_dir = &state.service.paths().data_dir;
+    if synvero_engine::daemon_client::query_daemon_status(data_dir).running {
+        synvero_engine::daemon_client::notify_daemon_reload(data_dir);
+    } else {
+        state.runtime.reload_jobs();
+    }
+}
+
 #[tauri::command]
 pub fn upsert_job(state: State<'_, AppState>, job: JobConfig) -> Result<JobConfig, String> {
     let saved = state.service.upsert_job(job).map_err(|e| e.to_string())?;
-    state.runtime.reload_jobs();
+    reload_active_scheduler(&state);
     Ok(saved)
 }
 
 #[tauri::command]
 pub fn delete_job(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
     state.service.delete_job(&job_id).map_err(|e| e.to_string())?;
-    state.runtime.reload_jobs();
+    reload_active_scheduler(&state);
     Ok(())
 }
 
@@ -144,6 +237,7 @@ pub async fn execute_job(
     state: State<'_, AppState>,
     job_id: String,
     allow_guarded_deletions: bool,
+    skip_paths: Option<Vec<String>>,
 ) -> Result<ExecutionResult, String> {
     let service = Arc::clone(&state.service);
     let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -159,12 +253,14 @@ pub async fn execute_job(
     let progress_cb: synvero_engine::ProgressCallback = Arc::new(move |evt| {
         let _ = app_for_emit.emit("synvero://sync-progress", evt);
     });
+    let skip_list = skip_paths.unwrap_or_default();
 
     let result = tokio::task::spawn_blocking(move || {
         service
-            .execute_job_with_progress(
+            .execute_job_with_options(
                 &job_id,
                 allow_guarded_deletions,
+                &skip_list,
                 Some(cancel_flag),
                 Some(progress_cb),
             )
@@ -247,19 +343,28 @@ pub fn import_config_toml(
         .service
         .import_config_scoped(&raw_toml, scope.unwrap_or(ConfigExportScope::All))
         .map_err(|e| e.to_string())?;
-    state.runtime.reload_jobs();
+    reload_active_scheduler(&state);
     Ok(count)
 }
 
 #[tauri::command]
 pub fn get_runtime_paused(state: State<'_, AppState>) -> bool {
-    state.runtime.is_paused()
+    let status = synvero_engine::daemon_client::query_daemon_status(&state.service.paths().data_dir);
+    if status.running {
+        status.paused
+    } else {
+        state.runtime.is_paused()
+    }
 }
 
 #[tauri::command]
 pub fn set_runtime_paused(state: State<'_, AppState>, paused: bool) -> bool {
+    let data_dir = &state.service.paths().data_dir;
+    if synvero_engine::daemon_client::query_daemon_status(data_dir).running {
+        let _ = synvero_engine::daemon_client::set_daemon_paused(data_dir, paused);
+    }
     state.runtime.set_paused(paused);
-    state.runtime.is_paused()
+    paused
 }
 
 #[tauri::command]
@@ -318,6 +423,80 @@ pub async fn restore_archived_version(
     })
     .await
     .map_err(|e| format!("task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn undo_last_run(state: State<'_, AppState>, job_id: String) -> Result<u32, String> {
+    let service = Arc::clone(&state.service);
+    tokio::task::spawn_blocking(move || service.undo_last_run(&job_id).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("task join error: {e}"))?
+}
+
+#[tauri::command]
+pub fn get_daemon_status(state: State<'_, AppState>) -> DaemonStatus {
+    synvero_engine::daemon_client::query_daemon_status(&state.service.paths().data_dir)
+}
+
+#[tauri::command]
+pub async fn start_daemon(state: State<'_, AppState>) -> Result<DaemonStatus, String> {
+    let data_dir = state.service.paths().data_dir.clone();
+    let runtime = Arc::clone(&state.runtime);
+    tokio::task::spawn_blocking(move || {
+        let status = synvero_engine::daemon_client::start_daemon(&data_dir)?;
+        if status.running {
+            runtime.stop_all();
+        }
+        Ok(status)
+    })
+    .await
+    .map_err(|e| format!("task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn stop_daemon(state: State<'_, AppState>) -> Result<(), String> {
+    let data_dir = state.service.paths().data_dir.clone();
+    let runtime = Arc::clone(&state.runtime);
+    tokio::task::spawn_blocking(move || {
+        synvero_engine::daemon_client::stop_daemon(&data_dir)?;
+        runtime.reload_jobs();
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("task join error: {e}"))?
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://github.com/TomateMozzarella/Synvero") {
+        return Err("Only official Synvero GitHub URLs may be opened.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]

@@ -75,14 +75,14 @@ Many classic sync tools silently disable real-time sync the moment a NAS goes to
 
 | Category | Capabilities |
 | :--- | :--- |
-| **5 Sync Modes** | **Update** (copy new & modified), **Mirror** (exact replica), **Two-Way** (3-way merge via SQLite baseline), **Add Only**, and **Restore**. |
-| **Real-Time & NAS Reconnect** | Event-driven local file watcher (`notify`) with configurable debounce, interval scheduling, and automatic stepped reconnect (`5s → 15s → 30s → 60s`) with catch-up sync when a NAS or USB drive returns. |
-| **Safety-First Guardrails** | Target drive identity protection (`.synvero-target`), atomic writes (`.synvero.tmp.<id>` → flush → timestamp → rename), configurable mass-deletion guard, glob include/exclude filters, and optional `BLAKE3` content hashing. |
-| **Two-Way Conflict Center** | Per-job conflict policies (`Manual`, `KeepNewest`, `KeepSource`, `KeepTarget`, `KeepBoth`) plus a dedicated Conflict Center UI to resolve conflicts with one click. |
-| **Versioning & Recovery** | Move overwritten/deleted files to the OS Recycle Bin or retention-based `.synvero-versions/` archives (max versions & max age), with an **In-App Version Browser** for 1-click restore. |
-| **Performance & Control** | Parallel transfer worker pool (`1–16` workers), configurable bandwidth limit (`KB/s`), locked-file exponential backoff retries, live progress (`MB/s` + `ETA`), and graceful cancel. |
-| **Notifications & Updates** | Native **Windows Desktop Toasts**, **ntfy**, **Gotify**, **Webhooks** (Generic JSON, Discord, Slack), and **SMTP Email** (secrets stored in OS Credential Manager, never in `config.toml`), plus an automatic GitHub Release update checker. |
-| **Desktop Polish** | System Tray background operation, single-instance focus lock, optional OS autostart, selective TOML config export/import, daily rotating logs & crash reports, and GPU-friendly micro-interactions (`prefers-reduced-motion` aware). |
+| **5 Sync Modes + Single-File** | **Update**, **Mirror**, **Two-Way** (3-way merge via SQLite baseline), **Add Only**, and **Restore** — for full folders or **individual files**, plus **Multi-Target** fan-out. |
+| **Headless Daemon & NAS Reconnect** | Optional standalone **`synvero-daemon`** (`~10–20 MB RAM`, 0 MB WebView2 when closed), event-driven file watcher (`notify`), calendar schedules, standby catch-up, and stepped NAS/USB reconnect (`5s → 15s → 30s → 60s`). |
+| **Safety-First Guardrails** | Target drive identity protection (`.synvero-target`), atomic writes, mass-deletion guard, `.synveroignore` + `!pattern` negation filters + presets, rename/move detection, min free disk space check, and optional `BLAKE3` hashing. |
+| **Preview Control & 1-Click Undo** | Per-file checkboxes in the Dry-Run Preview drawer to skip specific items, **1-click Undo** in Activity, and a dedicated **Conflict Center** for Two-Way sync. |
+| **Versioning & Recovery** | OS Recycle Bin, retention-based versioning, or **Staggered Versioning** (hourly/daily/weekly/monthly snapshots) in `.synvero-versions/` with an **In-App Version Browser**. |
+| **Performance & Automation** | Parallel worker pool (`1–16`), bandwidth throttling (`KB/s`), locked-file retries, Wake-on-LAN, pre/post/on-error hooks, live progress (`MB/s` + `ETA`), and graceful cancel. |
+| **Notifications & Updates** | Native **Windows Toasts**, **ntfy**, **Gotify**, **Webhooks** (Generic JSON, Discord, Slack), and **SMTP Email** (OS Credential Manager), plus automatic GitHub Release update checks. |
+| **Desktop Polish** | Windows 11 DWM-matched Dark/Light titlebar, System Tray, single-instance lock, OS autostart, TOML export/import, Help & About modal, and daily rotating logs & crash reports. |
 
 ---
 

@@ -35,40 +35,26 @@ Synvero combines the best ideas from **FreeFileSync**, **PureSync**, and **Synct
 - Configurable per-job conflict policies (`Manual`, `KeepNewest`, `KeepSource`, `KeepTarget`, `KeepBoth`)
 - Persistent SQLite `conflicts` table and dedicated Conflict Center UI with one-click resolution (*Keep Source* / *Keep Target* / *Keep Both*)
 
-### v0.5.0 & v0.5.1 — Redesign, Notifications, Installer & Micro-Interactions (Current)
+### v0.5.0 & v0.5.1 — Redesign, Notifications, Installer & Micro-Interactions (Done)
 - **Brand & Icons:** Frosted sky-blue & matte charcoal sync-arrows logo, full 10-size Windows `.ico` (`16..256px`), and branded NSIS installer artwork.
 - **UI & Micro-Interactions Polish:** Sky-Blue + Slate-Charcoal palette, layout-stable English/German UI, 4-tab Settings, Windows-11 Toggle Switches with Toggle Squash, Tab Pill Glide, Hold-to-Confirm destructive actions, Origin-Aware Job Action Menu, Button-to-Progress live morph, Skeleton Handoff, and Expandable Search (`prefers-reduced-motion` aware).
 - **Notifications & Update Checker:** GitHub Release update checker + Windows Desktop Toasts, `ntfy`, Gotify, Webhooks (JSON/Discord/Slack), and SMTP Email with OS Credential Manager storage.
 - **Everyday Reliability:** Live sync progress (`MB/s`, `ETA`) & cancel, single-instance lock, In-App Version Browser, Inline Folder Explorer in Job Wizard, selective TOML export/import, first-run onboarding, and upgraded NSIS installer (auto-closes running tray app, preserves data on upgrade).
 
----
+### v0.6.0 & v0.6.1 — Scheduling, Rename Detection, WoL Hooks & Liquid Glass Polish (Done)
+- **Calendar Schedules & Standby Resume:** Daily at `HH:MM`, weekdays (`Mon–Sun`), days of the month, and standby catch-up triggers.
+- **Rename & Move Detection:** In-place target rename (`ActionKind::RenameOnTarget`) instead of delete + re-copy.
+- **Wake-on-LAN & Pre/Post/Error Hooks:** Magic-packet WoL before NAS sync plus pre-sync, post-sync, and on-error shell hooks.
+- **Operational Safeguards:** Minimum free disk space check (`min_free_space_mb`), Delete-before-Copy ordering, per-target serialization locking, and `[VolumeLabel]\Subpath` drive resolution.
+- **UI & Sizing Polish:** Subtle Liquid Glass theme, Windows taskbar icon fix, full-width Settings, native structured log viewer, and comfortable `h-10`/`text-sm` controls.
 
-## Core Upcoming Features
-
-### v0.6.0 — Flexible Scheduling, Smart Triggers, Rename Detection & Safeguards
-- **Calendar Schedules:** Daily at `HH:MM`, specific weekdays (e.g. Mon–Fri), and specific days of the month (e.g. 1st & 15th) — alongside real-time watching and minute intervals.
-- **Native Windows Hardware & System Triggers:**
-  - Immediate reconnect (< 1 s) on USB drive arrival (`WM_DEVICECHANGE`), standby resume (`PBT_APMRESUMEAUTOMATIC`), and network interface changes.
-  - Optional system triggers: **on login**, **workstation lock**, **system idle** (after X minutes), and **App-Exit Trigger** (run automatically when a specified app such as Thunderbird, KeePass, or Lightroom closes).
-  - Optional deferral while CPU load is high or on battery power.
-- **USB Volume-GUID / Volume-Label Binding:** Track external backup drives by unique Volume-GUID or label so changing drive letters (`E:` → `F:`) never breaks a job.
-- **Rename & Move Detection:** Detect renamed/moved files and large directories via File-ID/size/mtime/hash heuristics so targets rename in place instead of delete + re-copy.
-- **Pre- & Post-Sync Actions (Hooks):**
-  - **Wake-on-LAN (WoL)** magic packet before syncing to a sleeping Homelab NAS (with configurable wait-until-online timeout).
-  - Optional pre/post commands or scripts (configurable separately for success vs. error).
-- **Operational Safeguards:**
-  - **Minimum Free Disk Space Guard (`minDiskFree`) & Delete-before-Copy:** Verify available target space before writing and abort cleanly before a NAS or USB drive hits 0 bytes.
-  - **Target Serialization / Locking:** Prevent concurrent jobs from hammering the same NAS share or drive simultaneously.
-  - **Windows Long Paths (`> 260 chars`):** Transparent `\\?\` extended-length path handling.
-
-### v0.7.0 — Staggered Versioning, Undo, Multi-Pair/Target & Headless Daemon
-- **Staggered File Versioning (Syncthing-inspired):** Automatically thin old versions over time (fine-grained within the first hour/day → daily for 30 days → weekly thereafter) for months of protection with minimal disk footprint.
-- **1-Click Run Undo & Per-File Preview Control:** Undo a completed sync run (or individual files) from `.synvero-versions/` + SQLite run history; selectively skip or execute individual items directly in the Preview drawer.
-- **Multiple Folder Pairs & Multi-Target Jobs:**
-  - Group multiple source/target folder pairs into a single job.
-  - Fan out 1 source to 2–3 targets (e.g. `Documents` mirrored to both NAS and USB backup drive in one job).
-- **Filter Upgrades:** `.synveroignore` support, negation rules (`!important.pdf`), and reusable filter presets (*Dev Projects*, *Windows Temp*, *Office Lockfiles*).
-- **Dedicated Headless Background Daemon (`synvero-daemon`):** Split the background sync engine from the desktop UI over per-user Named Pipes / Unix Sockets for true 0 MB WebView2 RAM when the window is closed (~10–20 MB background footprint).
+### v0.7.0 — Headless Daemon, Single-File Sync, Staggered Versioning & 1-Click Undo (Current)
+- **Dedicated Headless Background Daemon (`synvero-daemon`):** Standalone Rust background daemon (`~10–20 MB RAM`) controlled over authenticated local loopback IPC, bundled in both the Windows NSIS installer and Portable ZIP for 0 MB WebView2 RAM when the window is closed.
+- **Single-File Synchronization:** Synchronize individual files as well as full directories, with a dedicated **File** button next to **Browse** in the Job Wizard.
+- **Staggered File Versioning:** Syncthing-inspired time-bucketed retention (`DeletionPolicy::StaggeredVersioning`) keeping hourly, daily, weekly, and monthly snapshots in `.synvero-versions/`.
+- **1-Click Run Undo & Per-File Preview Selection:** Uncheck individual files in the Dry-Run Preview drawer to skip them and restore archived files from the last run with one click in Activity.
+- **Filter Upgrades & Multi-Target Jobs:** Automatic `.synveroignore` support, `!pattern` negation exceptions, reusable filter presets (*Dev Projects*, *Windows Temp*, *Office Locks*), and optional *Additional Targets*.
+- **Help & About Modal + Windows 11 DWM Titlebar:** Sidebar Help & About modal with safe `open_external_url` GitHub links and instant startup DWM dark/light titlebar matching the exact Synvero background color.
 
 ---
 

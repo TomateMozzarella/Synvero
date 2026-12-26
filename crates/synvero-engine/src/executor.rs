@@ -86,10 +86,22 @@ pub fn plan_with_endpoints(
     ensure_ready("target", target_probe)?;
 
     let versions_dir = match &job.deletion_policy {
-        DeletionPolicy::Versioning { folder_name, .. } => Some(folder_name.clone()),
+        DeletionPolicy::Versioning { folder_name, .. }
+        | DeletionPolicy::StaggeredVersioning { folder_name, .. } => Some(folder_name.clone()),
         _ => None,
     };
-    let filter = PathFilter::from_config(&job.filters)?.with_ignored_root_dir(versions_dir);
+
+    // Load optional `.synveroignore` from the source root if present.
+    let mut ignore_lines = Vec::new();
+    if let Ok((mut reader, _)) = source_ep.open_read(".synveroignore") {
+        let mut raw = String::new();
+        if std::io::Read::read_to_string(&mut reader, &mut raw).is_ok() {
+            ignore_lines.extend(raw.lines().map(str::to_string));
+        }
+    }
+
+    let filter = PathFilter::from_config_with_ignore_lines(&job.filters, &ignore_lines)?
+        .with_ignored_root_dir(versions_dir);
     let compute_hash = job.compare_method == CompareMethod::ContentHash;
 
     let source_entries = source_ep.scan(&filter, compute_hash)?;
@@ -115,12 +127,13 @@ pub fn execute_with_endpoints(
     db: &StateDb,
     allow_guarded_deletions: bool,
 ) -> Result<ExecutionResult, EngineError> {
-    execute_with_endpoints_progress(
+    execute_with_endpoints_filtered(
         job,
         source_ep,
         target_ep,
         db,
         allow_guarded_deletions,
+        &[],
         None,
         None,
     )
@@ -135,11 +148,34 @@ pub fn execute_with_endpoints_progress(
     cancel_flag: Option<Arc<AtomicBool>>,
     on_progress: Option<ProgressCallback>,
 ) -> Result<ExecutionResult, EngineError> {
+    execute_with_endpoints_filtered(
+        job,
+        source_ep,
+        target_ep,
+        db,
+        allow_guarded_deletions,
+        &[],
+        cancel_flag,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_with_endpoints_filtered(
+    job: &JobConfig,
+    source_ep: &dyn Endpoint,
+    target_ep: &dyn Endpoint,
+    db: &StateDb,
+    allow_guarded_deletions: bool,
+    skip_paths: &[String],
+    cancel_flag: Option<Arc<AtomicBool>>,
+    on_progress: Option<ProgressCallback>,
+) -> Result<ExecutionResult, EngineError> {
     let started_at_ms = Utc::now().timestamp_millis();
     let started_instant = Instant::now();
     let run_id = Uuid::new_v4().to_string();
 
-    let plan = match plan_with_endpoints(job, source_ep, target_ep, db) {
+    let mut plan = match plan_with_endpoints(job, source_ep, target_ep, db) {
         Ok(p) => p,
         Err(err @ EngineError::EndpointUnavailable { .. })
         | Err(err @ EngineError::IdentityMismatch { .. }) => {
@@ -163,6 +199,19 @@ pub fn execute_with_endpoints_progress(
         }
         Err(err) => return Err(err),
     };
+
+    if !skip_paths.is_empty() {
+        let skipped: std::collections::HashSet<&str> =
+            skip_paths.iter().map(String::as_str).collect();
+        plan.items
+            .retain(|item| !skipped.contains(item.relative_path.as_str()));
+        plan.summary.total_actions = plan.items.len() as u32;
+        plan.summary.bytes_to_transfer = plan
+            .items
+            .iter()
+            .filter_map(|item| item.source_size.or(item.target_size))
+            .sum();
+    }
 
     if plan.safety.blocked && !allow_guarded_deletions {
         let record = RunRecord {
@@ -653,6 +702,7 @@ mod tests {
                 expected_marker_id: require_marker.then(|| "nas-expected".into()),
                 require_marker,
             },
+            extra_targets: Vec::new(),
             mode,
             compare_method: CompareMethod::SizeAndTime,
             filters: FilterConfig::default(),

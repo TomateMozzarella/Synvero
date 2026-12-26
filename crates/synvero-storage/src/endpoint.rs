@@ -83,7 +83,9 @@ pub trait Endpoint: Send + Sync {
     ) -> Result<(), StorageError> {
         match policy {
             DeletionPolicy::Permanent => self.delete_file(relative_path),
-            DeletionPolicy::RecycleBin | DeletionPolicy::Versioning { .. } => {
+            DeletionPolicy::RecycleBin
+            | DeletionPolicy::Versioning { .. }
+            | DeletionPolicy::StaggeredVersioning { .. } => {
                 self.archive_before_overwrite(relative_path, policy)?;
                 self.delete_file(relative_path)
             }

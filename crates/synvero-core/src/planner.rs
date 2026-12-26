@@ -683,6 +683,7 @@ mod tests {
                 expected_marker_id: None,
                 require_marker: false,
             },
+            extra_targets: Vec::new(),
             mode,
             compare_method: CompareMethod::SizeAndTime,
             filters: FilterConfig::default(),

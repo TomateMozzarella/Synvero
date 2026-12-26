@@ -32,6 +32,9 @@ impl LocalEndpoint {
 
     fn resolve_relative(&self, relative_path: &str) -> Result<PathBuf, StorageError> {
         let normalized = normalize_relative_path(relative_path)?;
+        if fs::metadata(&self.root).is_ok_and(|m| m.is_file()) {
+            return Ok(self.root.clone());
+        }
         let mut full = self.root.clone();
         for segment in normalized.split('/') {
             full.push(segment);
@@ -40,6 +43,9 @@ impl LocalEndpoint {
     }
 
     fn read_marker(&self) -> Result<Option<TargetMarker>, StorageError> {
+        if fs::metadata(&self.root).is_ok_and(|m| m.is_file()) {
+            return Ok(None);
+        }
         let marker_path = self.root.join(TARGET_MARKER_FILENAME);
         if !marker_path.exists() {
             return Ok(None);
@@ -50,6 +56,61 @@ impl LocalEndpoint {
         })?;
         let marker: TargetMarker = serde_json::from_str(&raw)?;
         Ok(Some(marker))
+    }
+
+    fn archive_version_copy(
+        &self,
+        relative_path: &str,
+        target_path: &Path,
+        folder_name: &str,
+    ) -> Result<(PathBuf, String, Option<String>), StorageError> {
+        let normalized = normalize_relative_path(relative_path)?;
+        let folder = folder_name.trim().trim_matches(['/', '\\']);
+        let folder = if folder.is_empty() {
+            DEFAULT_VERSIONS_DIR
+        } else {
+            folder
+        };
+
+        let (rel_dir, file_name) = match normalized.rsplit_once('/') {
+            Some((d, f)) => (Some(d), f),
+            None => (None, normalized.as_str()),
+        };
+
+        let base_root = if fs::metadata(&self.root).is_ok_and(|m| m.is_file()) {
+            self.root.parent().unwrap_or(&self.root).to_path_buf()
+        } else {
+            self.root.clone()
+        };
+        let mut version_dir = base_root.join(folder);
+        if let Some(d) = rel_dir {
+            for seg in d.split('/') {
+                version_dir.push(seg);
+            }
+        }
+        fs::create_dir_all(&version_dir).map_err(|source| StorageError::Io {
+            path: version_dir.display().to_string(),
+            source,
+        })?;
+
+        let (stem, ext) = split_stem_and_ext(file_name);
+        let stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f");
+        let archived_name = match ext {
+            Some(e) => format!("{stem}.{stamp}.{e}"),
+            None => format!("{stem}.{stamp}"),
+        };
+        let archived_path = version_dir.join(archived_name);
+
+        fs::copy(target_path, &archived_path).map_err(|source| StorageError::Io {
+            path: archived_path.display().to_string(),
+            source,
+        })?;
+
+        if let Ok(archived_file) = fs::OpenOptions::new().write(true).open(&archived_path) {
+            let _ = archived_file.set_modified(SystemTime::now());
+        }
+
+        Ok((version_dir, stem.to_string(), ext.map(str::to_string)))
     }
 }
 
@@ -64,9 +125,17 @@ impl Endpoint for LocalEndpoint {
             }
         };
 
+        // Single-file sync mode: allow a regular file as a valid endpoint.
+        if meta.is_file() {
+            return ProbeStatus::Ready { marker_id: None };
+        }
+
         if !meta.is_dir() {
             return ProbeStatus::TargetUnavailable {
-                reason: format!("Path '{}' is not a directory", self.root.display()),
+                reason: format!(
+                    "Path '{}' is neither a directory nor a regular file",
+                    self.root.display()
+                ),
             };
         }
 
@@ -146,6 +215,34 @@ impl Endpoint for LocalEndpoint {
         compute_hash: bool,
     ) -> Result<BTreeMap<String, FileEntry>, StorageError> {
         let mut entries = BTreeMap::new();
+
+        // Single-file endpoint: emit the single file keyed by its filename.
+        if let Ok(meta) = fs::metadata(&self.root) {
+            if meta.is_file() {
+                let file_name = self
+                    .root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "file".to_string());
+                let normalized = normalize_relative_path(&file_name)?;
+                let modified_ms = system_time_to_ms(meta.modified().unwrap_or(UNIX_EPOCH));
+                let hash = if compute_hash {
+                    Some(hash_file_blake3(&self.root)?)
+                } else {
+                    None
+                };
+                entries.insert(
+                    normalized.clone(),
+                    FileEntry {
+                        relative_path: normalized,
+                        size: meta.len(),
+                        modified_ms,
+                        hash,
+                    },
+                );
+                return Ok(entries);
+            }
+        }
 
         for item in WalkDir::new(&self.root).follow_links(false) {
             let dent = item.map_err(|err| {
@@ -288,51 +385,18 @@ impl Endpoint for LocalEndpoint {
                 max_versions,
                 max_age_days,
             } => {
-                let normalized = normalize_relative_path(relative_path)?;
-                let folder = folder_name.trim().trim_matches(['/', '\\']);
-                let folder = if folder.is_empty() {
-                    DEFAULT_VERSIONS_DIR
-                } else {
-                    folder
-                };
-
-                let (rel_dir, file_name) = match normalized.rsplit_once('/') {
-                    Some((d, f)) => (Some(d), f),
-                    None => (None, normalized.as_str()),
-                };
-
-                let mut version_dir = self.root.join(folder);
-                if let Some(d) = rel_dir {
-                    for seg in d.split('/') {
-                        version_dir.push(seg);
-                    }
-                }
-                fs::create_dir_all(&version_dir).map_err(|source| StorageError::Io {
-                    path: version_dir.display().to_string(),
-                    source,
-                })?;
-
-                let (stem, ext) = split_stem_and_ext(file_name);
-                let stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f");
-                let archived_name = match ext {
-                    Some(e) => format!("{stem}.{stamp}.{e}"),
-                    None => format!("{stem}.{stamp}"),
-                };
-                let archived_path = version_dir.join(archived_name);
-
-                fs::copy(&target_path, &archived_path).map_err(|source| StorageError::Io {
-                    path: archived_path.display().to_string(),
-                    source,
-                })?;
-
-                // Stamp archive mtime to now so retention age (`max_age_days`) measures
-                // time since archiving rather than the original file's historical mtime
-                // (Windows `fs::copy` preserves source mtime).
-                if let Ok(archived_file) = fs::OpenOptions::new().write(true).open(&archived_path) {
-                    let _ = archived_file.set_modified(SystemTime::now());
-                }
-
-                prune_versions(&version_dir, stem, ext, *max_versions, *max_age_days);
+                let (version_dir, stem, ext) =
+                    self.archive_version_copy(relative_path, &target_path, folder_name)?;
+                prune_versions(&version_dir, &stem, ext.as_deref(), *max_versions, *max_age_days);
+                Ok(())
+            }
+            DeletionPolicy::StaggeredVersioning {
+                folder_name,
+                max_age_days,
+            } => {
+                let (version_dir, stem, ext) =
+                    self.archive_version_copy(relative_path, &target_path, folder_name)?;
+                prune_staggered_versions(&version_dir, &stem, ext.as_deref(), *max_age_days);
                 Ok(())
             }
         }
@@ -488,6 +552,68 @@ fn prune_versions(
             _ => false,
         };
         if exceeds_count || exceeds_age {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Syncthing-inspired staggered pruning:
+/// - First hour: keep at most 1 version per 30-second bucket
+/// - First 24 hours: keep at most 1 version per hour
+/// - First 30 days: keep at most 1 version per day
+/// - Older (up to `max_age_days`): keep at most 1 version per week
+fn prune_staggered_versions(version_dir: &Path, stem: &str, ext: Option<&str>, max_age_days: u32) {
+    let Ok(read_dir) = fs::read_dir(version_dir) else {
+        return;
+    };
+
+    let now = SystemTime::now();
+    let max_age_secs = if max_age_days > 0 {
+        Some(u64::from(max_age_days) * 86_400)
+    } else {
+        None
+    };
+
+    let mut matching: Vec<(PathBuf, String, u64)> = Vec::new();
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_version_of(&name, stem, ext) {
+            let age_secs = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|ts| now.duration_since(ts).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            matching.push((path, name, age_secs));
+        }
+    }
+
+    // Newest first so each bucket keeps its most recent snapshot.
+    matching.sort_by(|a, b| b.1.cmp(&a.1));
+
+    let mut occupied_buckets = std::collections::HashSet::<(u8, u64)>::new();
+    for (path, _, age_secs) in matching {
+        if let Some(limit) = max_age_secs {
+            if age_secs > limit {
+                let _ = fs::remove_file(path);
+                continue;
+            }
+        }
+        let bucket = if age_secs < 3_600 {
+            (0u8, age_secs / 30)
+        } else if age_secs < 86_400 {
+            (1u8, age_secs / 3_600)
+        } else if age_secs < 30 * 86_400 {
+            (2u8, age_secs / 86_400)
+        } else {
+            (3u8, age_secs / (7 * 86_400))
+        };
+        if !occupied_buckets.insert(bucket) {
             let _ = fs::remove_file(path);
         }
     }

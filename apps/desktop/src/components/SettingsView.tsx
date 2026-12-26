@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Bell,
+  Cpu,
   Download,
   ExternalLink,
   FolderOpen,
@@ -13,6 +14,7 @@ import type {
   AppInfo,
   AppPreferences,
   ConfigExportScope,
+  DaemonStatus,
   DiagnosticsSummary,
   UpdateCheckResult,
   WebhookFormat,
@@ -54,7 +56,39 @@ export function SettingsView({
   const [exportScope, setExportScope] = useState<ConfigExportScope>("all");
   const [gotifyTokenInput, setGotifyTokenInput] = useState("");
   const [smtpPassInput, setSmtpPassInput] = useState("");
+  const [daemonStatus, setDaemonStatus] = useState<DaemonStatus | null>(null);
+  const [daemonBusy, setDaemonBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const refreshDaemonStatus = async () => {
+    try {
+      const status = await api.getDaemonStatus();
+      setDaemonStatus(status);
+    } catch {
+      setDaemonStatus(null);
+    }
+  };
+
+  useEffect(() => {
+    void refreshDaemonStatus();
+  }, [prefs.use_background_daemon]);
+
+  const handleToggleDaemonProcess = async () => {
+    setDaemonBusy(true);
+    onBanner(null, null);
+    try {
+      if (daemonStatus?.running) {
+        await api.stopDaemon();
+      } else {
+        await api.startDaemon();
+      }
+      await refreshDaemonStatus();
+    } catch (err) {
+      onBanner(null, String(err));
+    } finally {
+      setDaemonBusy(false);
+    }
+  };
 
   const handleSaveSecret = async (key: string, value: string, clear: () => void) => {
     onBanner(null, null);
@@ -200,6 +234,47 @@ export function SettingsView({
           </div>
 
           <div className="glass-card space-y-3.5 rounded-2xl p-5 lg:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                <Cpu className="h-3.5 w-3.5 text-sky-500" />
+                {t.daemonTitle}
+              </div>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
+                    daemonStatus?.running
+                      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                      : "bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      daemonStatus?.running ? "bg-emerald-500" : "bg-slate-400"
+                    }`}
+                  />
+                  {daemonStatus?.running
+                    ? `${t.daemonRunning}${daemonStatus.pid ? ` (PID ${daemonStatus.pid})` : ""}`
+                    : t.daemonStopped}
+                </span>
+                <button
+                  type="button"
+                  disabled={daemonBusy}
+                  onClick={() => void handleToggleDaemonProcess()}
+                  className="glass-surface inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium hover:bg-white/90 disabled:opacity-40 dark:hover:bg-white/[0.1]"
+                >
+                  {daemonStatus?.running ? t.daemonStop : t.daemonStart}
+                </button>
+              </div>
+            </div>
+            <Toggle
+              checked={prefs.use_background_daemon}
+              onChange={(v) => void onUpdatePrefs({ ...prefs, use_background_daemon: v })}
+              label={t.useBackgroundDaemon}
+              description={t.daemonHint}
+            />
+          </div>
+
+          <div className="glass-card space-y-3.5 rounded-2xl p-5 lg:col-span-2">
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                 {t.updatesTitle}
@@ -227,15 +302,14 @@ export function SettingsView({
                     : `${t.upToDate} (v${updateInfo.current_version})`}
                 </span>
                 {updateInfo.update_available && (
-                  <a
-                    href={updateInfo.release_url}
-                    target="_blank"
-                    rel="noreferrer"
+                  <button
+                    type="button"
+                    onClick={() => void api.openExternalUrl(updateInfo.release_url)}
                     className="inline-flex items-center gap-1 font-semibold text-sky-600 hover:underline dark:text-sky-400"
                   >
                     {t.downloadUpdate}
                     <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
+                  </button>
                 )}
               </div>
             )}
