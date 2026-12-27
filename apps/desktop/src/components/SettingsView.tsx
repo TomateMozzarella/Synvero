@@ -158,50 +158,29 @@ export function SettingsView({
       {subTab === "general" && (
         <div className="grid w-full grid-cols-1 gap-4 lg:grid-cols-2">
           <div className="glass-card space-y-4 rounded-2xl p-5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-3">
               <span className="text-sm font-medium">{t.language}</span>
-              <div className="flex gap-1.5">
-                {(["en", "de"] as const).map((lang) => (
-                  <button
-                    key={lang}
-                    type="button"
-                    onClick={() => void onUpdatePrefs({ ...prefs, language: lang })}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                      prefs.language === lang
-                        ? "bg-sky-600 text-white"
-                        : "bg-slate-200/70 text-slate-700 hover:bg-slate-200 dark:bg-white/[0.07] dark:text-slate-300 dark:hover:bg-white/[0.12]"
-                    }`}
-                  >
-                    {lang === "en" ? "English" : "Deutsch"}
-                  </button>
-                ))}
-              </div>
+              <SegmentedTabs
+                value={prefs.language}
+                onChange={(lang) => void onUpdatePrefs({ ...prefs, language: lang })}
+                items={[
+                  { value: "en", label: "English" },
+                  { value: "de", label: "Deutsch" },
+                ]}
+              />
             </div>
 
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-3">
               <span className="text-sm font-medium">{t.theme}</span>
-              <div className="flex gap-1.5">
-                {(
-                  [
-                    ["system", t.themeSystem],
-                    ["light", t.themeLight],
-                    ["dark", t.themeDark],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    onClick={() => void onUpdatePrefs({ ...prefs, theme: value })}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                      prefs.theme === value
-                        ? "bg-sky-600 text-white"
-                        : "bg-slate-200/70 text-slate-700 hover:bg-slate-200 dark:bg-white/[0.07] dark:text-slate-300 dark:hover:bg-white/[0.12]"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <SegmentedTabs
+                value={prefs.theme}
+                onChange={(theme) => void onUpdatePrefs({ ...prefs, theme })}
+                items={[
+                  { value: "system", label: t.themeSystem },
+                  { value: "light", label: t.themeLight },
+                  { value: "dark", label: t.themeDark },
+                ]}
+              />
             </div>
           </div>
 

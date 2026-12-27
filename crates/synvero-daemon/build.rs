@@ -7,7 +7,7 @@ fn main() {
             res.set_icon(icon_path.to_str().unwrap());
         }
         res.set("ProductName", "Synvero");
-        res.set("FileDescription", "Synvero Background Sync Daemon");
+        res.set("FileDescription", "Synvero - Background Sync Daemon");
         if let Err(err) = res.compile() {
             println!("cargo:warning=Failed to embed Windows icon in synvero-daemon: {err}");
         }

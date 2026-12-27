@@ -206,7 +206,7 @@ export type RuntimeJobSnapshot = { job_id: string, phase: RuntimeJobPhase, last_
 
 export type DiagnosticsSummary = { logs_dir: string, latest_log_file: string | null, crash_reports: Array<string>, recent_log_lines: Array<string>, };
 
-export type DaemonStatus = { running: boolean, pid: number | null, uptime_secs: number, active_jobs: number, paused: boolean, };
+export type DaemonStatus = { running: boolean, pid: number | null, uptime_secs: number, active_jobs: number, paused: boolean, memory_bytes: number | null, };
 
 export type DailyTransferStat = { date: string, runs: number, files_synced: number, bytes_transferred: number, };
 

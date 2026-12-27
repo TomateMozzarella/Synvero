@@ -855,6 +855,9 @@ pub struct DaemonStatus {
     pub uptime_secs: u64,
     pub active_jobs: u32,
     pub paused: bool,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub memory_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

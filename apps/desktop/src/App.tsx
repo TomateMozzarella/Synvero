@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -7,6 +7,8 @@ import {
   Eye,
   HelpCircle,
   LayoutDashboard,
+  Monitor,
+  Moon,
   Pause,
   Play,
   Plus,
@@ -14,12 +16,14 @@ import {
   RotateCcw,
   Settings,
   Square,
+  Sun,
 } from "lucide-react";
 import type {
   AppInfo,
   AppPreferences,
   ConflictRecord,
   ConflictResolution,
+  DaemonStatus,
   DiagnosticsSummary,
   JobConfig,
   JobOverview,
@@ -113,6 +117,9 @@ export default function App() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [daemonStatus, setDaemonStatus] = useState<DaemonStatus | null>(null);
+  const navBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [navPill, setNavPill] = useState<{ top: number; height: number } | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [bannerError, setBannerError] = useState<string | null>(null);
@@ -245,6 +252,39 @@ export default function App() {
       if (unlistenUpdate) unlistenUpdate();
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const poll = () => {
+      void api
+        .getDaemonStatus()
+        .then((s) => {
+          if (active) setDaemonStatus(s);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 10000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const measureNavPill = useCallback(() => {
+    const activeBtn = navBtnRefs.current[tab];
+    if (!activeBtn) return;
+    setNavPill({ top: activeBtn.offsetTop, height: activeBtn.offsetHeight });
+  }, [tab]);
+
+  useLayoutEffect(() => {
+    measureNavPill();
+  }, [measureNavPill, prefs.language, conflicts.length]);
+
+  useEffect(() => {
+    window.addEventListener("resize", measureNavPill);
+    return () => window.removeEventListener("resize", measureNavPill);
+  }, [measureNavPill]);
 
   useEffect(() => {
     if (tab !== "overview") return;
@@ -450,7 +490,17 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1">
+        <nav className="relative flex-1 space-y-1">
+          {navPill && (
+            <span
+              aria-hidden="true"
+              style={{
+                transform: `translateY(${navPill.top}px)`,
+                height: navPill.height,
+              }}
+              className="pointer-events-none absolute right-0 left-0 top-0 rounded-xl bg-sky-600 shadow-xs transition-[transform,height] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            />
+          )}
           {(
             [
               ["overview", t.navOverview, LayoutDashboard],
@@ -462,12 +512,15 @@ export default function App() {
           ).map(([key, label, Icon]) => (
             <button
               key={key}
+              ref={(el) => {
+                navBtnRefs.current[key] = el;
+              }}
               type="button"
               onClick={() => setTab(key)}
-              className={`flex w-full items-center justify-between whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium transition ${
+              className={`relative z-10 flex w-full items-center justify-between whitespace-nowrap rounded-xl px-3 py-2.5 text-sm font-medium transition-colors duration-150 ${
                 tab === key
-                  ? "bg-sky-500/12 text-sky-700 dark:bg-sky-500/18 dark:text-sky-300"
-                  : "text-slate-600 hover:bg-slate-900/5 dark:text-slate-300 dark:hover:bg-white/[0.06]"
+                  ? "text-white"
+                  : "text-slate-600 hover:bg-slate-900/5 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/[0.06] dark:hover:text-white"
               }`}
             >
               <span className="flex items-center gap-2.5">
@@ -475,7 +528,13 @@ export default function App() {
                 <span>{label}</span>
               </span>
               {key === "conflicts" && conflicts.length > 0 && (
-                <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white">
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                    tab === key
+                      ? "bg-white/25 text-white"
+                      : "bg-rose-600 text-white"
+                  }`}
+                >
                   {conflicts.length}
                 </span>
               )}
@@ -483,21 +542,83 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="space-y-2">
+        <div className="space-y-2.5 border-t border-slate-200/80 pt-3.5 dark:border-white/[0.08]">
           <button
             type="button"
-            onClick={() => setHelpOpen(true)}
-            className="flex w-full items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-900/5 dark:text-slate-300 dark:hover:bg-white/[0.06]"
+            onClick={() => setTab("settings")}
+            title={appInfo ? `Synvero v${appInfo.version}` : "Synvero Daemon"}
+            className="flex w-full items-center justify-between rounded-full border border-slate-200/90 bg-white/70 px-3.5 py-2 text-xs transition hover:border-sky-400/60 hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.04] dark:hover:bg-white/[0.08]"
           >
-            <HelpCircle className="h-4 w-4 shrink-0" />
-            <span>{t.navHelp}</span>
+            <span className="flex items-center gap-2 font-medium text-slate-800 dark:text-slate-100">
+              <span
+                className={`h-2.5 w-2.5 rounded-full ${
+                  daemonStatus?.running ? "bg-sky-600 dark:bg-sky-400" : "bg-slate-400"
+                }`}
+              />
+              <span>Daemon</span>
+            </span>
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              {daemonStatus?.running
+                ? daemonStatus.memory_bytes
+                  ? `${(daemonStatus.memory_bytes / (1024 * 1024)).toFixed(1)} MiB`
+                  : "On"
+                : prefs.language === "de"
+                  ? "Aus"
+                  : "Off"}
+            </span>
           </button>
 
-          {appInfo && (
-            <div className="glass-surface truncate whitespace-nowrap rounded-xl px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
-              v{appInfo.version} · {appInfo.portable_mode ? "Portable" : "Installed"}
-            </div>
-          )}
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                void handleUpdatePrefs({
+                  ...prefs,
+                  language: prefs.language === "de" ? "en" : "de",
+                })
+              }
+              title={t.language}
+              className="flex h-9 items-center justify-center rounded-xl border border-slate-200/90 bg-white/75 text-xs font-semibold text-slate-700 transition hover:border-sky-400/60 hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.08]"
+            >
+              {prefs.language.toUpperCase()}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const nextTheme =
+                  prefs.theme === "light"
+                    ? "dark"
+                    : prefs.theme === "dark"
+                      ? "system"
+                      : "light";
+                void handleUpdatePrefs({ ...prefs, theme: nextTheme });
+              }}
+              title={`${t.theme}: ${
+                prefs.theme === "light"
+                  ? t.themeLight
+                  : prefs.theme === "dark"
+                    ? t.themeDark
+                    : t.themeSystem
+              }`}
+              className="flex h-9 items-center justify-center rounded-xl border border-slate-200/90 bg-white/75 text-slate-600 transition hover:border-sky-400/60 hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300 dark:hover:bg-white/[0.08]"
+            >
+              {prefs.theme === "light" ? (
+                <Sun className="h-4 w-4" />
+              ) : prefs.theme === "dark" ? (
+                <Moon className="h-4 w-4" />
+              ) : (
+                <Monitor className="h-4 w-4" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setHelpOpen(true)}
+              title={t.navHelp}
+              className="flex h-9 items-center justify-center rounded-xl border border-slate-200/90 bg-white/75 text-slate-600 transition hover:border-sky-400/60 hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300 dark:hover:bg-white/[0.08]"
+            >
+              <HelpCircle className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       </aside>
 

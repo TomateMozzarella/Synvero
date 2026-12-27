@@ -2,6 +2,14 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.5] - 2026-12-27
+
+### Added & Polished
+- **GPL-3.0 License Agreement Page in Windows Setup:** Configured Tauri 2's native `licenseFile` so the Windows NSIS installer displays the GNU GPL-3.0 license agreement during interactive setup (automatically skipped during silent `/S` in-app upgrades) while Portable ZIP and Linux `.tar.gz` bundles continue to include `LICENSE`.
+- **Sidebar Vertical Tab Pill Glide & Compact Daemon Footer:** Added a smooth gliding sky-blue pill animation to the left navigation (*Overview*, *Conflicts*, *Activity*, *Statistics*, *Settings*) and redesigned the sidebar footer with a live **Daemon** RAM pill (reporting real `WorkingSetSize` / RSS in MiB) plus compact one-click **Language (`DE`/`EN`)**, **Theme**, and **Help (`?`)** buttons.
+- **Language & Appearance Tab Pill Glide:** Switched *Language* and *Appearance* selectors in *Settings → General* to `SegmentedTabs` for consistent gliding pill transitions across the entire UI.
+- **Windows Task Manager Process Name:** Updated `synvero-daemon.exe` `FileDescription` to **`Synvero - Background Sync Daemon`**.
+
 ## [0.9.4] - 2026-12-27
 
 ### Changed & Fixed

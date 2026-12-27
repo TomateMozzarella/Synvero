@@ -129,6 +129,7 @@ fn handle_client(
             uptime_secs: started_at.elapsed().as_secs(),
             active_jobs: runtime.all_snapshots().len() as u32,
             paused: runtime.is_paused(),
+            memory_bytes: current_process_memory_bytes(),
         }),
         "reload_jobs" => {
             runtime.reload_jobs();
@@ -156,4 +157,53 @@ fn write_response(stream: &mut TcpStream, resp: &DaemonResponse) -> std::io::Res
     payload.push('\n');
     stream.write_all(payload.as_bytes())?;
     stream.flush()
+}
+
+#[cfg(windows)]
+fn current_process_memory_bytes() -> Option<u64> {
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        PageFaultCount: u32,
+        PeakWorkingSetSize: usize,
+        WorkingSetSize: usize,
+        QuotaPeakPagedPoolUsage: usize,
+        QuotaPagedPoolUsage: usize,
+        QuotaPeakNonPagedPoolUsage: usize,
+        QuotaNonPagedPoolUsage: usize,
+        PagefileUsage: usize,
+        PeakPagefileUsage: usize,
+    }
+
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(
+            process: isize,
+            counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+
+    unsafe {
+        let mut pmc: ProcessMemoryCounters = std::mem::zeroed();
+        pmc.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+        if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) != 0 {
+            Some(pmc.WorkingSetSize as u64)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn current_process_memory_bytes() -> Option<u64> {
+    let statm = fs::read_to_string("/proc/self/statm").ok()?;
+    let rss_pages = statm.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+    Some(rss_pages.saturating_mul(4096))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn current_process_memory_bytes() -> Option<u64> {
+    None
 }
