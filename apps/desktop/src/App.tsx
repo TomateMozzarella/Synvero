@@ -48,6 +48,8 @@ import { HelpAboutModal } from "./components/HelpAboutModal";
 import { JobActionMenu } from "./components/JobActionMenu";
 import { SegmentedTabs } from "./components/SegmentedTabs";
 import { ExpandableSearch } from "./components/ExpandableSearch";
+import { AnimatedNumber } from "./components/AnimatedNumber";
+import { ToastStack, type ToastItem } from "./components/ToastStack";
 
 type NavTab = "overview" | "conflicts" | "activity" | "statistics" | "settings";
 type ActivityFilter = "all" | "succeeded" | "issues";
@@ -124,6 +126,34 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerInfo, setBannerInfo] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastIdRef = useRef(1);
+
+  const pushToast = useCallback((kind: "success" | "error", message: string) => {
+    const id = toastIdRef.current++;
+    setToasts((prev) => [...prev.slice(-3), { id, kind, message }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 4500);
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  useEffect(() => {
+    if (bannerInfo) {
+      pushToast("success", bannerInfo);
+      setBannerInfo(null);
+    }
+  }, [bannerInfo, pushToast]);
+
+  useEffect(() => {
+    if (bannerError) {
+      pushToast("error", bannerError);
+      setBannerError(null);
+    }
+  }, [bannerError, pushToast]);
   const [lastTransferErrors, setLastTransferErrors] = useState<RunErrorItem[]>([]);
 
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -529,7 +559,8 @@ export default function App() {
               </span>
               {key === "conflicts" && conflicts.length > 0 && (
                 <span
-                  className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                  key={conflicts.length}
+                  className={`animate-badge-pop rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                     tab === key
                       ? "bg-white/25 text-white"
                       : "bg-rose-600 text-white"
@@ -584,14 +615,48 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => {
+              onClick={(e) => {
                 const nextTheme =
                   prefs.theme === "light"
                     ? "dark"
                     : prefs.theme === "dark"
                       ? "system"
                       : "light";
-                void handleUpdatePrefs({ ...prefs, theme: nextTheme });
+                const rect = e.currentTarget.getBoundingClientRect();
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+                const doc = document as Document & {
+                  startViewTransition?: (cb: () => void) => { ready: Promise<void> };
+                };
+                if (
+                  !doc.startViewTransition ||
+                  window.matchMedia("(prefers-reduced-motion: reduce)").matches
+                ) {
+                  void handleUpdatePrefs({ ...prefs, theme: nextTheme });
+                  return;
+                }
+                const endRadius = Math.hypot(
+                  Math.max(x, window.innerWidth - x),
+                  Math.max(y, window.innerHeight - y)
+                );
+                const transition = doc.startViewTransition(() => {
+                  void handleUpdatePrefs({ ...prefs, theme: nextTheme });
+                });
+                void transition.ready.then(() => {
+                  document.documentElement.animate(
+                    {
+                      clipPath: [
+                        `circle(0px at ${x}px ${y}px)`,
+                        `circle(${endRadius}px at ${x}px ${y}px)`,
+                      ],
+                    },
+                    {
+                      duration: 320,
+                      easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+                      pseudoElement: "::view-transition-new(root)",
+                    }
+                  );
+                });
               }}
               title={`${t.theme}: ${
                 prefs.theme === "light"
@@ -746,17 +811,22 @@ export default function App() {
             <div className="grid grid-cols-3 gap-4">
               <div className="glass-card rounded-2xl p-4">
                 <div className="text-xs text-slate-500 dark:text-slate-400">{t.totalJobs}</div>
-                <div className="mt-1 text-2xl font-semibold">{overviews.length}</div>
+                <div className="mt-1 text-2xl font-semibold">
+                  <AnimatedNumber value={overviews.length} />
+                </div>
               </div>
               <div className="glass-card rounded-2xl p-4">
                 <div className="text-xs text-slate-500 dark:text-slate-400">{t.readyTargets}</div>
                 <div className="mt-1 text-2xl font-semibold">
-                  {readyCount} / {overviews.length}
+                  <AnimatedNumber value={readyCount} /> /{" "}
+                  <AnimatedNumber value={overviews.length} />
                 </div>
               </div>
               <div className="glass-card rounded-2xl p-4">
                 <div className="text-xs text-slate-500 dark:text-slate-400">{t.lastRuns}</div>
-                <div className="mt-1 text-2xl font-semibold">{runs.length}</div>
+                <div className="mt-1 text-2xl font-semibold">
+                  <AnimatedNumber value={runs.length} />
+                </div>
               </div>
             </div>
 
@@ -1155,10 +1225,12 @@ export default function App() {
       {helpOpen && (
         <HelpAboutModal
           language={prefs.language}
-          version={appInfo?.version ?? "0.7.0"}
+          version={appInfo?.version ?? "0.9.6"}
           onClose={() => setHelpOpen(false)}
         />
       )}
+
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

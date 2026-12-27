@@ -2,7 +2,6 @@ import { useState } from "react";
 import {
   ArrowLeftRight,
   ArrowRight,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Cloud,
@@ -32,6 +31,7 @@ import { api } from "../lib/api";
 import { getTranslations } from "../i18n/translations";
 import { InlineFolderPicker } from "./InlineFolderPicker";
 import { Toggle } from "./Toggle";
+import { AnimatedCheck } from "./AnimatedCheck";
 
 interface Props {
   language: LanguagePreference;
@@ -698,7 +698,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                               : "text-rose-600 dark:text-rose-400"
                           }`}
                         >
-                          {remoteTestResult.ok && <CheckCircle2 className="h-3.5 w-3.5" />}
+                          {remoteTestResult.ok && <AnimatedCheck className="h-4 w-4 shrink-0" />}
                           <span className="max-w-xs truncate">{remoteTestResult.msg}</span>
                         </span>
                       )}

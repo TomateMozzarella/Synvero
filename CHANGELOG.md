@@ -2,6 +2,13 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.6] - 2026-12-27
+
+### Added & Polished
+- **Expanded Compact Daemon Tray Menu (DE/EN):** Right-clicking the Windows System Tray icon now offers **Open Synvero**, **Run job now ▸** (dynamic submenu listing all configured jobs), dynamic **Pause / Resume sync**, **Check for updates**, and **Exit**.
+- **Native Windows 11 Desktop Notifications from Headless Daemon:** `synvero-daemon.exe` now dispatches native Windows Action Center notifications (`Shell_NotifyIconW` / `NIF_INFO`, 0 MB WebView2 RAM) for completed syncs, errors, conflicts, and available updates — honoring your notification toggles even when the UI is closed.
+- **Tasteful UI Micro-Animations:** Added a floating bottom-right **Toast Stack** with **Checkmark Draw** SVG stroke animations, **Number Odometer** rolling KPIs in Overview & Statistics, **Badge Pop** on sidebar conflict counts, and a smooth circular **Dark Mode Wipe** via the View Transitions API (all honoring `prefers-reduced-motion`).
+
 ## [0.9.5] - 2026-12-27
 
 ### Added & Polished

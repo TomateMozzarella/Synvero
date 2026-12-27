@@ -2,6 +2,7 @@ import { BarChart3, CheckCircle2, Files, HardDrive, Layers } from "lucide-react"
 import type { LanguagePreference, SyncStatistics } from "../lib/ipc.generated";
 import { formatBytes } from "../lib/api";
 import { getTranslations } from "../i18n/translations";
+import { AnimatedNumber } from "./AnimatedNumber";
 
 interface Props {
   language: LanguagePreference;
@@ -49,21 +50,27 @@ export function StatisticsView({ language, stats }: Props) {
             <Layers className="h-3.5 w-3.5 text-sky-500" />
             {t.lastRuns}
           </div>
-          <div className="mt-1.5 text-2xl font-semibold">{stats.total_runs}</div>
+          <div className="mt-1.5 text-2xl font-semibold">
+            <AnimatedNumber value={stats.total_runs} />
+          </div>
         </div>
         <div className="glass-card rounded-2xl p-4">
           <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
             {t.statsSuccessRate}
           </div>
-          <div className="mt-1.5 text-2xl font-semibold">{successRate}%</div>
+          <div className="mt-1.5 text-2xl font-semibold">
+            <AnimatedNumber value={successRate} suffix="%" />
+          </div>
         </div>
         <div className="glass-card rounded-2xl p-4">
           <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
             <Files className="h-3.5 w-3.5 text-sky-500" />
             {t.statsFilesSynced}
           </div>
-          <div className="mt-1.5 text-2xl font-semibold">{totalFiles.toLocaleString()}</div>
+          <div className="mt-1.5 text-2xl font-semibold">
+            <AnimatedNumber value={totalFiles} />
+          </div>
         </div>
       </div>
 

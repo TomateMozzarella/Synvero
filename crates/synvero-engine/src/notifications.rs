@@ -1,3 +1,4 @@
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use lettre::message::header::ContentType;
@@ -10,6 +11,15 @@ use crate::notify_ntfy::send_ntfy_async;
 
 pub const SECRET_GOTIFY_TOKEN: &str = "gotify_token";
 pub const SECRET_SMTP_PASSWORD: &str = "smtp_password";
+
+pub type DesktopToastHandler = Arc<dyn Fn(&str, &str, bool) + Send + Sync>;
+static DESKTOP_TOAST_HANDLER: OnceLock<DesktopToastHandler> = OnceLock::new();
+
+/// Registers a native desktop notification callback (used by `synvero-daemon` to show
+/// native Windows 11 tray/Action Center notifications when the UI is closed).
+pub fn set_desktop_toast_handler(handler: DesktopToastHandler) {
+    let _ = DESKTOP_TOAST_HANDLER.set(handler);
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum NotificationEventKind {
@@ -44,8 +54,8 @@ impl NotificationEventKind {
     }
 }
 
-/// Dispatches a notification asynchronously to all enabled external providers
-/// (ntfy, Gotify, Webhook, Email) when the event type is enabled.
+/// Dispatches a notification asynchronously to the native desktop toast handler (if registered)
+/// and all enabled external providers (ntfy, Gotify, Webhook, Email) when the event type is enabled.
 pub fn dispatch_notification(
     prefs: &AppPreferences,
     event: NotificationEventKind,
@@ -57,6 +67,13 @@ pub fn dispatch_notification(
     }
 
     let is_error = event.is_error();
+
+    // 0. Native desktop notification (daemon tray toast on Windows 11)
+    if prefs.desktop_toasts {
+        if let Some(handler) = DESKTOP_TOAST_HANDLER.get() {
+            handler(title, message, is_error);
+        }
+    }
 
     // 1. ntfy
     if prefs.ntfy.enabled {

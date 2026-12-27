@@ -52,11 +52,18 @@ fn main() {
     }
 
     let runtime = Arc::new(RuntimeManager::new(Arc::clone(&service)));
+    synvero_engine::notifications::set_desktop_toast_handler(Arc::new(|title, body, is_error| {
+        tray::show_tray_notification(title, body, is_error);
+    }));
     runtime.reload_jobs();
 
     let started_at = Instant::now();
     let shutdown = Arc::new(AtomicBool::new(false));
-    tray::spawn_daemon_tray(Arc::clone(&runtime), Arc::clone(&shutdown));
+    tray::spawn_daemon_tray(
+        Arc::clone(&service),
+        Arc::clone(&runtime),
+        Arc::clone(&shutdown),
+    );
     tracing::info!(pid, port, "synvero-daemon started headlessly");
 
     while !shutdown.load(Ordering::Relaxed) {
