@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9.8"
+version = "0.9.9"
 edition = "2021"
 license = "GPL-3.0-only"
 
@@ -22,6 +22,7 @@ synvero-storage = { path = "crates/synvero-storage" }
 synvero-state = { path = "crates/synvero-state" }
 synvero-engine = { path = "crates/synvero-engine" }
 
+base64 = "0.22"
 blake3 = "1.5"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive"] }
@@ -29,6 +30,7 @@ directories = "5.0"
 globset = "0.4"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls-tls"] }
 notify = "7.0"
+ring = "0.17"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

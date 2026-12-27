@@ -49,10 +49,17 @@ export const api = {
   cancelJob: (jobId: string) => invoke<boolean>("cancel_job", { jobId }),
   listRuns: (jobId?: string | null, limit = 50) =>
     invoke<RunRecord[]>("list_runs", { jobId: jobId ?? null, limit }),
-  exportConfigToml: (scope: ConfigExportScope = "all") =>
-    invoke<string>("export_config_toml", { scope }),
-  importConfigToml: (rawToml: string, scope: ConfigExportScope = "all") =>
-    invoke<number>("import_config_toml", { rawToml, scope }),
+  exportConfigToml: (scope: ConfigExportScope = "all", password?: string) =>
+    invoke<string>("export_config_toml", {
+      scope,
+      password: password && password.length > 0 ? password : null,
+    }),
+  importConfigToml: (rawToml: string, scope: ConfigExportScope = "all", password?: string) =>
+    invoke<number>("import_config_toml", {
+      rawToml,
+      scope,
+      password: password && password.length > 0 ? password : null,
+    }),
   getRuntimePaused: () => invoke<boolean>("get_runtime_paused"),
   setRuntimePaused: (paused: boolean) =>
     invoke<boolean>("set_runtime_paused", { paused }),

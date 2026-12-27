@@ -4,7 +4,10 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FolderOpen,
+  Lock,
   RefreshCw,
   Shield,
   Sliders,
@@ -60,6 +63,14 @@ export function SettingsView({
   const [subTab, setSubTab] = useState<SettingsTab>("general");
   const [providerTab, setProviderTab] = useState<ProviderTab>("desktop");
   const [exportScope, setExportScope] = useState<ConfigExportScope>("all");
+  const [protectExport, setProtectExport] = useState(false);
+  const [exportPassword, setExportPassword] = useState("");
+  const [showExportPassword, setShowExportPassword] = useState(false);
+  const [pendingEncryptedImport, setPendingEncryptedImport] = useState<{
+    fileName: string;
+    raw: string;
+  } | null>(null);
+  const [importPassword, setImportPassword] = useState("");
   const [gotifyTokenInput, setGotifyTokenInput] = useState("");
   const [smtpPassInput, setSmtpPassInput] = useState("");
   const [daemonStatus, setDaemonStatus] = useState<DaemonStatus | null>(null);
@@ -108,15 +119,26 @@ export function SettingsView({
 
   const handleExport = async () => {
     onBanner(null, null);
+    const pw = protectExport ? exportPassword.trim() : "";
+    if (protectExport && !pw) {
+      onBanner(null, t.backupPasswordPlaceholder);
+      return;
+    }
     try {
-      const toml = await api.exportConfigToml(exportScope);
-      const blob = new Blob([toml], { type: "text/plain;charset=utf-8" });
+      const data = await api.exportConfigToml(exportScope, pw || undefined);
+      const blob = new Blob([data], { type: "text/plain;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `synvero-${exportScope}.toml`;
+      a.download = `synvero-${exportScope}.synvero`;
       a.click();
       URL.revokeObjectURL(url);
+      if (pw) {
+        setExportPassword("");
+        onBanner(t.exportEncryptedSuccess, null);
+      } else {
+        onBanner(t.exportSuccess, null);
+      }
     } catch (err) {
       onBanner(null, String(err));
     }
@@ -129,7 +151,27 @@ export function SettingsView({
     onBanner(null, null);
     try {
       const raw = await file.text();
+      if (raw.trimStart().startsWith("SYNVERO-BACKUP-V1")) {
+        setPendingEncryptedImport({ fileName: file.name, raw });
+        setImportPassword("");
+        return;
+      }
+      setPendingEncryptedImport(null);
       await api.importConfigToml(raw, exportScope);
+      await onReloadAll();
+      onBanner(t.importSuccess, null);
+    } catch (err) {
+      onBanner(null, String(err));
+    }
+  };
+
+  const handleDecryptImport = async () => {
+    if (!pendingEncryptedImport) return;
+    onBanner(null, null);
+    try {
+      await api.importConfigToml(pendingEncryptedImport.raw, exportScope, importPassword);
+      setPendingEncryptedImport(null);
+      setImportPassword("");
       await onReloadAll();
       onBanner(t.importSuccess, null);
     } catch (err) {
@@ -146,8 +188,11 @@ export function SettingsView({
 
   return (
     <div className="flex h-full flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex min-h-10 items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">{t.settingsTitle}</h1>
+      </div>
+
+      <div>
         <SegmentedTabs
           value={subTab}
           onChange={setSubTab}
@@ -740,7 +785,7 @@ export function SettingsView({
                 onClick={() => setExportScope(scope)}
                 className={`h-9 rounded-xl border px-3.5 text-xs font-medium transition ${
                   exportScope === scope
-                    ? "border-sky-400/70 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                    ? "border-sky-500/70 bg-sky-600/12 text-sky-700 dark:text-sky-300"
                     : "border-slate-200/80 text-slate-600 hover:bg-slate-100/70 dark:border-white/[0.08] dark:text-slate-300 dark:hover:bg-white/[0.06]"
                 }`}
               >
@@ -748,11 +793,47 @@ export function SettingsView({
               </button>
             ))}
           </div>
+
+          <div className="space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/60 p-4 dark:border-white/[0.08] dark:bg-white/[0.03]">
+            <Toggle
+              checked={protectExport}
+              onChange={(v) => {
+                setProtectExport(v);
+                if (!v) setExportPassword("");
+              }}
+              label={t.backupPasswordToggle}
+              description={t.backupPasswordHint}
+            />
+            {protectExport && (
+              <div className="relative max-w-md pt-1">
+                <Lock className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 pt-0.5 text-slate-400" />
+                <input
+                  type={showExportPassword ? "text" : "password"}
+                  value={exportPassword}
+                  onChange={(e) => setExportPassword(e.target.value)}
+                  placeholder={t.backupPasswordPlaceholder}
+                  className="h-9 w-full rounded-xl border border-slate-200/90 bg-white pr-9 pl-9 text-xs text-slate-800 outline-none transition focus:border-sky-500 dark:border-white/[0.1] dark:bg-slate-900/70 dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowExportPassword((v) => !v)}
+                  className="absolute top-1/2 right-2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 transition-colors duration-200 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-white"
+                >
+                  {showExportPassword ? (
+                    <EyeOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+
           <div className="flex flex-wrap gap-2.5 pt-1">
             <button
               type="button"
               onClick={() => void handleExport()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-500 px-4 text-xs font-medium text-white shadow-none transition hover:bg-sky-400"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-xs font-medium text-white shadow-none transition hover:bg-sky-500"
             >
               <Download className="h-3.5 w-3.5" />
               {t.exportConfig}
@@ -768,11 +849,52 @@ export function SettingsView({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".toml,text/plain"
+              accept=".synvero,.toml,text/plain"
               className="hidden"
               onChange={(e) => void handleImport(e)}
             />
           </div>
+
+          {pendingEncryptedImport && (
+            <div className="space-y-3 rounded-xl border border-sky-300/60 bg-sky-50/70 p-4 text-xs dark:border-sky-500/30 dark:bg-sky-950/30">
+              <div className="flex items-center gap-2 font-medium text-sky-900 dark:text-sky-200">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                <span>{pendingEncryptedImport.fileName}</span>
+              </div>
+              <p className="text-slate-600 dark:text-slate-300">{t.backupPasswordRequired}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="password"
+                  value={importPassword}
+                  onChange={(e) => setImportPassword(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && importPassword) void handleDecryptImport();
+                  }}
+                  placeholder={t.backupPasswordPlaceholder}
+                  className="h-9 w-64 rounded-xl border border-slate-200/90 bg-white px-3 text-xs text-slate-800 outline-none transition focus:border-sky-500 dark:border-white/[0.1] dark:bg-slate-900/70 dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  disabled={!importPassword}
+                  onClick={() => void handleDecryptImport()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-xs font-medium text-white transition hover:bg-sky-500 disabled:opacity-40"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {t.backupDecryptImport}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingEncryptedImport(null);
+                    setImportPassword("");
+                  }}
+                  className="h-9 rounded-xl px-3 text-xs font-medium text-slate-500 transition hover:bg-slate-200/60 dark:text-slate-400 dark:hover:bg-white/10"
+                >
+                  {t.cancel}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

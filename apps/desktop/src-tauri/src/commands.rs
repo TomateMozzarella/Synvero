@@ -328,10 +328,11 @@ pub fn list_runs(
 pub fn export_config_toml(
     state: State<'_, AppState>,
     scope: Option<ConfigExportScope>,
+    password: Option<String>,
 ) -> Result<String, String> {
     state
         .service
-        .export_config_scoped(scope.unwrap_or(ConfigExportScope::All))
+        .export_config_scoped(scope.unwrap_or(ConfigExportScope::All), password.as_deref())
         .map_err(|e| e.to_string())
 }
 
@@ -340,10 +341,15 @@ pub fn import_config_toml(
     state: State<'_, AppState>,
     raw_toml: String,
     scope: Option<ConfigExportScope>,
+    password: Option<String>,
 ) -> Result<usize, String> {
     let count = state
         .service
-        .import_config_scoped(&raw_toml, scope.unwrap_or(ConfigExportScope::All))
+        .import_config_scoped(
+            &raw_toml,
+            scope.unwrap_or(ConfigExportScope::All),
+            password.as_deref(),
+        )
         .map_err(|e| e.to_string())?;
     reload_active_scheduler(&state);
     Ok(count)

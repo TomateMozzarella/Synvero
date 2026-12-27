@@ -779,7 +779,7 @@ export default function App() {
 
         {tab === "overview" && (
           <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-h-10 flex-wrap items-center justify-between gap-3">
               <h1 className="text-2xl font-semibold tracking-tight">{t.navOverview}</h1>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1012,8 +1012,10 @@ export default function App() {
         )}
 
         {tab === "conflicts" && (
-          <div className="space-y-4">
-            <h1 className="text-2xl font-semibold tracking-tight">{t.conflictsTitle}</h1>
+          <div className="space-y-5">
+            <div className="flex min-h-10 items-center justify-between gap-3">
+              <h1 className="text-2xl font-semibold tracking-tight">{t.conflictsTitle}</h1>
+            </div>
             {conflicts.length === 0 ? (
               <div className="glass-card rounded-2xl p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                 {t.conflictsEmpty}
@@ -1083,7 +1085,7 @@ export default function App() {
                           type="button"
                           disabled={resolvingId === c.id}
                           onClick={() => void handleResolveConflict(c.id, "keep_both")}
-                          className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] hover:bg-sky-400 disabled:opacity-40"
+                          className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-sky-500 disabled:opacity-40"
                         >
                           {t.keepBothBtn}
                         </button>
@@ -1097,26 +1099,27 @@ export default function App() {
         )}
 
         {tab === "activity" && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-5">
+            <div className="flex min-h-10 items-center justify-between gap-3">
               <h1 className="text-2xl font-semibold tracking-tight">{t.activityTitle}</h1>
-              <div className="flex items-center gap-2">
-                <ExpandableSearch
-                  value={activitySearch}
-                  onChange={setActivitySearch}
-                  placeholder={t.searchActivity}
-                />
-                <SegmentedTabs<ActivityFilter>
-                  variant="surface"
-                  value={activityFilter}
-                  onChange={setActivityFilter}
-                  items={[
-                    { value: "all", label: t.filterAll },
-                    { value: "succeeded", label: t.filterSucceeded },
-                    { value: "issues", label: t.filterIssues },
-                  ]}
-                />
-              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <SegmentedTabs<ActivityFilter>
+                variant="surface"
+                value={activityFilter}
+                onChange={setActivityFilter}
+                items={[
+                  { value: "all", label: t.filterAll },
+                  { value: "succeeded", label: t.filterSucceeded },
+                  { value: "issues", label: t.filterIssues },
+                ]}
+              />
+              <ExpandableSearch
+                value={activitySearch}
+                onChange={setActivitySearch}
+                placeholder={t.searchActivity}
+              />
             </div>
 
             {filteredRuns.length === 0 ? (

@@ -660,12 +660,13 @@ impl SynveroService {
     }
 
     pub fn export_config_toml(&self) -> Result<String, EngineError> {
-        self.export_config_scoped(synvero_core::ConfigExportScope::All)
+        self.export_config_scoped(synvero_core::ConfigExportScope::All, None)
     }
 
     pub fn export_config_scoped(
         &self,
         scope: synvero_core::ConfigExportScope,
+        password: Option<&str>,
     ) -> Result<String, EngineError> {
         let mut cfg = self.config_store.load()?;
         match scope {
@@ -677,20 +678,34 @@ impl SynveroService {
                 cfg.jobs.clear();
             }
         }
-        Ok(toml::to_string_pretty(&cfg).map_err(synvero_state::ConfigError::Serialize)?)
+        let plain = toml::to_string_pretty(&cfg).map_err(synvero_state::ConfigError::Serialize)?;
+        if let Some(pw) = password.filter(|p| !p.is_empty()) {
+            crate::backup_crypto::encrypt_backup(&plain, pw)
+        } else {
+            Ok(plain)
+        }
     }
 
     pub fn import_config_toml(&self, raw_toml: &str) -> Result<usize, EngineError> {
-        self.import_config_scoped(raw_toml, synvero_core::ConfigExportScope::All)
+        self.import_config_scoped(raw_toml, synvero_core::ConfigExportScope::All, None)
     }
 
     pub fn import_config_scoped(
         &self,
-        raw_toml: &str,
+        raw_input: &str,
         scope: synvero_core::ConfigExportScope,
+        password: Option<&str>,
     ) -> Result<usize, EngineError> {
+        let decrypted;
+        let toml_text = if crate::backup_crypto::is_encrypted_backup(raw_input) {
+            decrypted = crate::backup_crypto::decrypt_backup(raw_input, password.unwrap_or(""))?;
+            decrypted.as_str()
+        } else {
+            raw_input
+        };
+
         let parsed: synvero_state::AppConfig =
-            toml::from_str(raw_toml).map_err(synvero_state::ConfigError::Parse)?;
+            toml::from_str(toml_text).map_err(synvero_state::ConfigError::Parse)?;
         parsed.validate()?;
         let mut current = self.config_store.load()?;
         match scope {

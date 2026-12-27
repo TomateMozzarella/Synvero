@@ -1,3 +1,4 @@
+pub mod backup_crypto;
 pub mod browser;
 pub mod daemon_client;
 pub mod delta;

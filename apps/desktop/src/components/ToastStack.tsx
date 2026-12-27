@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { AlertCircle, Sparkles, X } from "lucide-react";
 import { AnimatedCheck } from "./AnimatedCheck";
 
@@ -13,13 +13,44 @@ interface Props {
   onDismiss: (id: number) => void;
 }
 
+const EXPANDED_GAP = 8;
+const COLLAPSED_OFFSET = 12;
+const DEFAULT_TOAST_HEIGHT = 48;
+
 export function ToastStack({ toasts, onDismiss }: Props) {
   const [expanded, setExpanded] = useState(false);
-
-  if (toasts.length === 0) return null;
+  const itemRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const [heights, setHeights] = useState<Record<number, number>>({});
 
   // Newest toast at depth 0 (front); older toasts peek out slightly behind it like a deck.
   const ordered = [...toasts].reverse().slice(0, 4);
+
+  useLayoutEffect(() => {
+    const next: Record<number, number> = {};
+    let changed = false;
+    for (const toast of ordered) {
+      const el = itemRefs.current[toast.id];
+      const h = el ? el.offsetHeight : DEFAULT_TOAST_HEIGHT;
+      next[toast.id] = h;
+      if (heights[toast.id] !== h) changed = true;
+    }
+    if (changed || Object.keys(heights).length !== ordered.length) {
+      setHeights(next);
+    }
+  }, [ordered.map((t) => `${t.id}:${t.message}`).join("|")]);
+
+  if (ordered.length === 0) return null;
+
+  // Compute cumulative upward offsets for exact 8px spacing when fanned out on hover.
+  const expandedOffsets: number[] = [];
+  let acc = 0;
+  for (let i = 0; i < ordered.length; i++) {
+    expandedOffsets.push(acc);
+    acc += (heights[ordered[i].id] ?? DEFAULT_TOAST_HEIGHT) + EXPANDED_GAP;
+  }
+  const expandedHeight = Math.max(DEFAULT_TOAST_HEIGHT, acc - EXPANDED_GAP);
+  const frontHeight = heights[ordered[0].id] ?? DEFAULT_TOAST_HEIGHT;
+  const collapsedHeight = frontHeight + Math.min(ordered.length - 1, 2) * COLLAPSED_OFFSET;
 
   return (
     <div
@@ -27,7 +58,7 @@ export function ToastStack({ toasts, onDismiss }: Props) {
       onMouseEnter={() => setExpanded(true)}
       onMouseLeave={() => setExpanded(false)}
       style={{
-        height: expanded ? `${ordered.length * 76}px` : `${64 + Math.min(ordered.length - 1, 2) * 14}px`,
+        height: `${expanded ? expandedHeight : collapsedHeight}px`,
       }}
       className="pointer-events-auto fixed right-5 bottom-5 z-50 w-84 max-w-[calc(100vw-2.5rem)] transition-[height] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
     >
@@ -35,17 +66,20 @@ export function ToastStack({ toasts, onDismiss }: Props) {
         const isErr = toast.kind === "error";
         const isInfo = toast.kind === "info";
 
-        const collapsedY = -depth * 14;
+        const collapsedY = -depth * COLLAPSED_OFFSET;
         const collapsedScale = Math.max(0.88, 1 - depth * 0.045);
         const collapsedOpacity = depth === 0 ? 1 : depth === 1 ? 0.9 : depth === 2 ? 0.72 : 0;
 
-        const translateY = expanded ? -depth * 74 : collapsedY;
+        const translateY = expanded ? -expandedOffsets[depth] : collapsedY;
         const scale = expanded ? 1 : collapsedScale;
         const opacity = expanded ? 1 : collapsedOpacity;
 
         return (
           <div
             key={toast.id}
+            ref={(el) => {
+              itemRefs.current[toast.id] = el;
+            }}
             style={{
               transform: `translateY(${translateY}px) scale(${scale})`,
               opacity,

@@ -2,6 +2,15 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.9] - 2026-12-27
+
+### Added & Polished
+- **Simplified Export & Import + Optional AES-256 Password Protection:** Renamed *Export TOML* / *Import TOML* to clean **Export** / **Import** (`.synvero` files, still 100% backwards-compatible with `.toml`) and added optional password encryption using PBKDF2-HMAC-SHA256 (200,000 iterations) + AES-256-GCM with an inline decryption prompt when importing protected backups.
+- **Consistent Page Headers Across All Tabs:** Unified all 5 views (*Overview*, *Conflicts*, *Activity*, *Statistics*, *Settings*) with an identical `min-h-10` title row and placed view-level `SegmentedTabs` consistently directly below the heading so switching tabs never shifts the header layout.
+- **Tighter Notification Stack Hover Spacing:** `ToastStack` now measures actual card heights and expands with a crisp `8px` gap on hover instead of fixed oversized spacing.
+- **Unified Sky-Blue Toggle Switches:** Aligned active `Toggle` switches (`bg-sky-600`) with primary buttons and active tab pills for one consistent accent color throughout the app.
+- **Wizard Next Button Arrow:** Added a right chevron (`>`) icon to the *Next* button in the *New Sync Job* wizard.
+
 ## [0.9.8] - 2026-12-27
 
 ### Fixed & Polished

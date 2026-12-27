@@ -49,6 +49,8 @@ pub enum EngineError {
     InsufficientDiskSpace { available_mb: u64, required_mb: u64 },
     #[error("sync hook failed: {0}")]
     HookFailed(String),
+    #[error("{0}")]
+    BackupCrypto(String),
 }
 
 fn ensure_ready(side: &'static str, status: ProbeStatus) -> Result<(), EngineError> {
