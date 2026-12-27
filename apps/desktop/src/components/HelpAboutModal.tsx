@@ -25,7 +25,7 @@ const GUIDE_ITEMS = {
     {
       id: "modes",
       title: "Sync Modes & Single-File Sync",
-      body: "Choose Update, Mirror, Two-Way, Add Only, or Restore. You can pick either a whole folder or a single file (e.g. a KeePass database or config file) using the File button in the Job Wizard.",
+      body: "Choose Update, Mirror, Two-Way, Add Only, Restore, or Custom Rules. In the Job Wizard you can pick either a whole folder or click any individual file (e.g. a KeePass database) directly inside the inline explorer — or connect via WebDAV / SFTP.",
     },
     {
       id: "nas",
@@ -35,7 +35,7 @@ const GUIDE_ITEMS = {
     {
       id: "daemon",
       title: "Headless Background Daemon",
-      body: "Enable the standalone synvero-daemon in Settings → General to keep real-time and scheduled sync running with ~10–20 MB RAM even when the Synvero window is completely closed.",
+      body: "Enabled by default in Settings → General: synvero-daemon runs directly in the System Tray with ~5 MB RAM and starts at OS login. Closing the Synvero window frees 100% of WebView2 RAM while background sync keeps running.",
     },
     {
       id: "versioning",
@@ -44,15 +44,15 @@ const GUIDE_ITEMS = {
     },
     {
       id: "filters",
-      title: "Filters, .synveroignore & Multi-Target",
-      body: "Exclude temporary files with glob patterns, override exclusions with !pattern exceptions, or place a .synveroignore file in your source folder. Under Advanced Options you can fan out one source to multiple backup targets.",
+      title: "Filters, Lock Protection & Multi-Target",
+      body: "Office/LibreOffice lock files (~$*, .~lock.*#) and active browser downloads (*.crdownload, *.part) are ignored safely by default. You can also add glob patterns, !pattern exceptions, a .synveroignore file, or extra backup targets under Advanced Options.",
     },
   ],
   de: [
     {
       id: "modes",
       title: "Sync-Modi & Einzeldatei-Sync",
-      body: "Wähle zwischen Aktualisieren, Spiegeln, Zwei-Wege, Hinzufügen oder Wiederherstellen. Über den Datei-Button im Assistenten lassen sich neben ganzen Ordnern auch einzelne Dateien (z. B. KeePass-Datenbanken) synchronisieren.",
+      body: "Wähle zwischen Aktualisieren, Spiegeln, Zwei-Wege, Hinzufügen, Wiederherstellen oder Benutzerdefinierten Regeln. Im integrierten Explorer des Assistenten kannst du direkt ganze Ordner oder einzelne Dateien (z. B. KeePass-Datenbanken) anklicken — oder WebDAV / SFTP verbinden.",
     },
     {
       id: "nas",
@@ -62,7 +62,7 @@ const GUIDE_ITEMS = {
     {
       id: "daemon",
       title: "Hintergrund-Daemon (synvero-daemon)",
-      body: "Aktiviere unter Einstellungen → Allgemein den eigenständigen Hintergrund-Daemon. Beim Schließen des Fensters wird der komplette WebView-RAM freigegeben, während der Sync mit ca. 10–20 MB RAM weiterläuft.",
+      body: "Standardmäßig aktiv unter Einstellungen → Allgemein: synvero-daemon läuft direkt im System-Tray (~5 MB RAM) und startet beim Login. Beim Schließen des Fensters wird der komplette WebView2-RAM freigegeben, während der Sync weiterläuft.",
     },
     {
       id: "versioning",
@@ -71,8 +71,8 @@ const GUIDE_ITEMS = {
     },
     {
       id: "filters",
-      title: "Filter, .synveroignore & Multi-Target",
-      body: "Schließe Ordner per Glob-Muster aus, nutze !Muster für Ausnahmen oder lege eine .synveroignore direkt im Quellordner ab. Unter Erweiterte Optionen lassen sich zusätzliche Zielordner in einem Auftrag ergänzen.",
+      title: "Filter, Lock-Schutz & Multi-Target",
+      body: "Temporäre Office-/LibreOffice-Lock-Dateien (~$*, .~lock.*#) und laufende Downloads (*.crdownload, *.part) werden standardmäßig sicher ignoriert. Zusätzlich kannst du Glob-Muster, !Muster-Ausnahmen, eine .synveroignore oder weitere Zielordner unter Erweiterte Optionen nutzen.",
     },
   ],
 } as const;
@@ -136,7 +136,7 @@ export function HelpAboutModal({ language, version, onClose }: Props) {
                 {
                   title: t.helpDocs,
                   desc: t.helpDocsDesc,
-                  url: `${REPO_URL}/blob/main/ROADMAP.md`,
+                  url: `${REPO_URL}/blob/main/README.md`,
                   icon: BookOpen,
                 },
               ].map((card) => {
