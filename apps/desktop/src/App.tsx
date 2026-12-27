@@ -246,7 +246,10 @@ export default function App() {
     setBannerInfo(null);
     try {
       const msg = await api.installUpdate();
-      setBannerInfo(msg);
+      // Keep installer progress inside the single update banner without spawning a second green toast.
+      if (msg && !msg.startsWith("Installing ")) {
+        setBannerInfo(msg);
+      }
     } catch (err) {
       setBannerError(String(err));
       setUpdateProgress(null);
@@ -583,7 +586,7 @@ export default function App() {
             type="button"
             onClick={() => setTab("settings")}
             title={appInfo ? `Synvero v${appInfo.version}` : "Synvero Daemon"}
-            className="flex w-full items-center justify-between rounded-full border border-slate-200/90 bg-white/70 px-3.5 py-2 text-xs transition hover:border-sky-400/60 hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.04] dark:hover:bg-white/[0.08]"
+            className="flex w-full items-center justify-between rounded-xl border border-slate-200/90 bg-white/75 px-3.5 py-2 text-xs transition hover:border-sky-400/60 hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.04] dark:hover:bg-white/[0.08]"
           >
             <span className="flex items-center gap-2 font-medium text-slate-800 dark:text-slate-100">
               <span

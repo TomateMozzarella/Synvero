@@ -2,6 +2,13 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.8] - 2026-12-27
+
+### Fixed & Polished
+- **True Overlapping Notification Deck & Hover Fan-Out:** Fixed a CSS animation cascade conflict in `ToastStack` where `forwards` overrode card transforms — older notifications now visibly peek out behind the newest card and fan out smoothly on hover.
+- **Unified Daemon Button Shape:** Matched the sidebar Daemon indicator corner radius (`rounded-xl`) to the compact quick-action buttons directly below it.
+- **Single-Card Update Feedback:** Eliminated the duplicate green toast when launching an in-app upgrade so download, SHA-256 verification, and install status stay cleanly inside the single update card.
+
 ## [0.9.7] - 2026-12-27
 
 ### Improved & Polished
