@@ -2,6 +2,12 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.4] - 2026-12-27
+
+### Changed & Fixed
+- **License Changed to GNU GPL-3.0:** Switched Synvero's project license (`LICENSE`, `Cargo.toml`, `package.json`, `README.md`) from MIT to **GPL-3.0-only**.
+- **Help & About Documentation Link & Guides:** Fixed the *Documentation* quick link in *Help & About* to point directly to `README.md` (instead of `ROADMAP.md`) and updated the in-app Quick Guide descriptions to reflect the current daemon-first and lock-filter behavior.
+
 ## [0.9.3] - 2026-12-27
 
 ### Improved & Fixed

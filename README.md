@@ -10,7 +10,7 @@ Built with **Rust**, **Tauri 2**, **React**, and **SQLite** — designed for Hom
 [![Latest Release](https://img.shields.io/github/v/release/TomateMozzarella/Synvero?style=flat-square&color=0284c7)](https://github.com/TomateMozzarella/Synvero/releases/latest)
 [![CI & Windows Packages](https://github.com/TomateMozzarella/Synvero/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TomateMozzarella/Synvero/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20%7C%20Linux-1e293b?style=flat-square)](https://github.com/TomateMozzarella/Synvero/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](LICENSE)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-10b981?style=flat-square)](LICENSE)
 
 [**Download Latest Release (EXE & Portable ZIP)**](https://github.com/TomateMozzarella/Synvero/releases/latest) · [**Roadmap**](ROADMAP.md) · [**Changelog**](CHANGELOG.md) · [**Architecture**](ARCHITECTURE.md)
 
