@@ -89,22 +89,22 @@ export function ToastStack({ toasts, onDismiss }: Props) {
             className="absolute right-0 bottom-0 w-full transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
           >
             <div
-              className={`animate-toast-in flex w-full items-start gap-2.5 rounded-2xl border px-3.5 py-3 text-xs shadow-lg backdrop-blur-xl ${
+              className={`animate-toast-in flex w-full items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-[13px] font-medium shadow-[0_8px_24px_rgba(15,23,42,0.12)] backdrop-blur-xl dark:shadow-[0_10px_28px_rgba(0,0,0,0.45)] ${
                 isErr
-                  ? "border-rose-200/90 bg-rose-50/95 text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/92 dark:text-rose-200"
+                  ? "border-rose-300/80 bg-rose-50/96 text-rose-900 dark:border-rose-500/40 dark:bg-rose-950/95 dark:text-rose-100"
                   : isInfo
-                    ? "border-sky-200/90 bg-sky-50/95 text-sky-900 dark:border-sky-400/30 dark:bg-slate-900/94 dark:text-sky-200"
-                    : "border-emerald-200/90 bg-white/95 text-slate-800 dark:border-emerald-500/30 dark:bg-slate-900/94 dark:text-slate-100"
+                    ? "border-sky-300/70 bg-slate-50/96 text-slate-800 dark:border-sky-500/35 dark:bg-slate-900/96 dark:text-slate-100"
+                    : "border-slate-300/80 bg-slate-50/96 text-slate-800 dark:border-slate-700/85 dark:bg-slate-900/96 dark:text-slate-100"
               }`}
             >
               {isErr ? (
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
+                <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
               ) : isInfo ? (
-                <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-sky-500" />
+                <Sparkles className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
               ) : (
-                <AnimatedCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+                <AnimatedCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
               )}
-              <span className="min-w-0 flex-1 leading-relaxed break-words">{toast.message}</span>
+              <span className="min-w-0 flex-1 leading-snug break-words">{toast.message}</span>
               <button
                 type="button"
                 onClick={() => onDismiss(toast.id)}

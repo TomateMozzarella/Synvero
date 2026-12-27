@@ -2,6 +2,13 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.10] - 2026-12-27
+
+### Fixed & Polished
+- **Centered & Calm Notification Toasts:** Vertically centered icons, text, and close buttons inside `ToastStack` (`items-center`) and replaced glaring bright-white/neon borders with softer, higher-contrast surfaces (`text-[13px] font-medium`) for effortless legibility in both Light and Dark mode.
+- **Inline Header Tab-Glide Preserved:** Restored `SegmentedTabs` right beside the heading in *Activity* and *Settings* while keeping the unified `min-h-10` header row across all 5 views so headings never shift vertically.
+- **Smoother Light/Dark Mode Wipe:** Slowed the circular theme View Transition to `580ms` with a calmer easing curve for a noticeably smoother switch between Light and Dark mode.
+
 ## [0.9.9] - 2026-12-27
 
 ### Added & Polished

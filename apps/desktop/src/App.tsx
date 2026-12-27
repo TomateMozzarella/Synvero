@@ -659,8 +659,8 @@ export default function App() {
                       ],
                     },
                     {
-                      duration: 320,
-                      easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+                      duration: 580,
+                      easing: "cubic-bezier(0.25, 0.8, 0.25, 1)",
                       pseudoElement: "::view-transition-new(root)",
                     }
                   );
@@ -1100,26 +1100,25 @@ export default function App() {
 
         {tab === "activity" && (
           <div className="space-y-5">
-            <div className="flex min-h-10 items-center justify-between gap-3">
+            <div className="flex min-h-10 flex-wrap items-center justify-between gap-3">
               <h1 className="text-2xl font-semibold tracking-tight">{t.activityTitle}</h1>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <SegmentedTabs<ActivityFilter>
-                variant="surface"
-                value={activityFilter}
-                onChange={setActivityFilter}
-                items={[
-                  { value: "all", label: t.filterAll },
-                  { value: "succeeded", label: t.filterSucceeded },
-                  { value: "issues", label: t.filterIssues },
-                ]}
-              />
-              <ExpandableSearch
-                value={activitySearch}
-                onChange={setActivitySearch}
-                placeholder={t.searchActivity}
-              />
+              <div className="flex items-center gap-2">
+                <ExpandableSearch
+                  value={activitySearch}
+                  onChange={setActivitySearch}
+                  placeholder={t.searchActivity}
+                />
+                <SegmentedTabs<ActivityFilter>
+                  variant="surface"
+                  value={activityFilter}
+                  onChange={setActivityFilter}
+                  items={[
+                    { value: "all", label: t.filterAll },
+                    { value: "succeeded", label: t.filterSucceeded },
+                    { value: "issues", label: t.filterIssues },
+                  ]}
+                />
+              </div>
             </div>
 
             {filteredRuns.length === 0 ? (

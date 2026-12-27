@@ -188,11 +188,8 @@ export function SettingsView({
 
   return (
     <div className="flex h-full flex-col gap-5">
-      <div className="flex min-h-10 items-center justify-between gap-3">
+      <div className="flex min-h-10 flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">{t.settingsTitle}</h1>
-      </div>
-
-      <div>
         <SegmentedTabs
           value={subTab}
           onChange={setSubTab}
