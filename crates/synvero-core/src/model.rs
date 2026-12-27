@@ -99,6 +99,10 @@ pub struct FilterConfig {
     pub include_globs: Vec<String>,
     #[serde(default)]
     pub exclude_globs: Vec<String>,
+    /// Automatically skip transient Office/LibreOffice lock files (`~$*`, `.~lock.*#`,
+    /// `~WRL*.tmp`) and active browser downloads (`*.crdownload`, `*.part`).
+    #[serde(default = "default_true")]
+    pub ignore_temp_lock_files: bool,
 }
 
 impl Default for FilterConfig {
@@ -110,7 +114,9 @@ impl Default for FilterConfig {
                 "desktop.ini".to_string(),
                 ".DS_Store".to_string(),
                 "~$*".to_string(),
+                ".~lock.*#".to_string(),
             ],
+            ignore_temp_lock_files: true,
         }
     }
 }

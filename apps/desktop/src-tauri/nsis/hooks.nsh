@@ -1,10 +1,3 @@
-!ifdef MUI_ICON
-  !ifdef MUI_UNICON
-    !undef MUI_UNICON
-  !endif
-  !define MUI_UNICON "${MUI_ICON}"
-!endif
-
 !macro NSIS_HOOK_PREINSTALL
   ; Gracefully stop any running Synvero & background daemon instances before upgrading.
   ; Avoid /T so an in-app silent upgrade never terminates its own installer process tree.

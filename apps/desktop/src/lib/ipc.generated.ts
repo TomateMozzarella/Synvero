@@ -13,7 +13,12 @@ export type CompareMethod = "size_and_time" | "content_hash";
 
 export type EndpointConfig = { path: string, expected_marker_id: string | null, require_marker: boolean, };
 
-export type FilterConfig = { include_globs: Array<string>, exclude_globs: Array<string>, };
+export type FilterConfig = { include_globs: Array<string>, exclude_globs: Array<string>, 
+/**
+ * Automatically skip transient Office/LibreOffice lock files (`~$*`, `.~lock.*#`,
+ * `~WRL*.tmp`) and active browser downloads (`*.crdownload`, `*.part`).
+ */
+ignore_temp_lock_files: boolean, };
 
 export type DeletionGuardConfig = { enabled: boolean, max_delete_count: number, max_delete_percent: number, };
 

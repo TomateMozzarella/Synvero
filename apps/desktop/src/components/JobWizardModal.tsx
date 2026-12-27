@@ -40,7 +40,7 @@ interface Props {
   onSaved: () => Promise<void>;
 }
 
-const DEFAULT_EXCLUDES = ["Thumbs.db", "desktop.ini", ".DS_Store", "~$*"];
+const DEFAULT_EXCLUDES = ["Thumbs.db", "desktop.ini", ".DS_Store", "~$*", ".~lock.*#"];
 const DEFAULT_CUSTOM_RULES: CustomSyncRules = {
   source_only: "copy_to_target",
   target_only: "none",
@@ -149,6 +149,9 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
 
   const [excludesText, setExcludesText] = useState(
     (initialJob?.filters.exclude_globs ?? DEFAULT_EXCLUDES).join("\n")
+  );
+  const [ignoreTempLockFiles, setIgnoreTempLockFiles] = useState(
+    initialJob?.filters.ignore_temp_lock_files ?? true
   );
   const [extraTargetsText, setExtraTargetsText] = useState(
     (initialJob?.extra_targets ?? []).map((e) => e.path).join("\n")
@@ -343,6 +346,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
         filters: {
           include_globs: initialJob?.filters.include_globs ?? [],
           exclude_globs: excludeGlobs,
+          ignore_temp_lock_files: ignoreTempLockFiles,
         },
         deletion_guard: {
           enabled: guardEnabled,
@@ -1204,6 +1208,11 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                       onChange={setPreservePermissions}
                       label={t.preservePermissions}
                     />
+                    <Toggle
+                      checked={ignoreTempLockFiles}
+                      onChange={setIgnoreTempLockFiles}
+                      label={t.ignoreTempLockFiles}
+                    />
 
                     <div className="grid grid-cols-2 gap-3">
                       <div>
@@ -1300,7 +1309,9 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
                           </button>
                           <button
                             type="button"
-                            onClick={() => applyFilterPreset(["~$*", "*.lck", "*.lock"])}
+                            onClick={() =>
+                              applyFilterPreset(["~$*", ".~lock.*#", "~WRL*.tmp", "*.lck", "*.lock"])
+                            }
                             className="rounded-lg border border-slate-200/80 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-white/[0.1] dark:text-slate-300 dark:hover:bg-white/[0.06]"
                           >
                             + {t.presetOffice}

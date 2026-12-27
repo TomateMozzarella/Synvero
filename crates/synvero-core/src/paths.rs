@@ -65,6 +65,26 @@ pub fn is_internal_artifact(relative_path: &str) -> bool {
     file_name == TARGET_MARKER_FILENAME || file_name.starts_with(TEMP_FILE_PREFIX)
 }
 
+/// Returns true only for unambiguous transient lock or in-progress download files
+/// (Microsoft Office `~$*`, LibreOffice `.~lock.*#`, Word `~WRL*.tmp`, browser
+/// `*.crdownload` / `*.part` / `*.opdownload`) so real user files are never excluded.
+pub fn is_transient_lock_or_temp(relative_path: &str) -> bool {
+    let file_name = relative_path.rsplit('/').next().unwrap_or(relative_path);
+    if file_name.starts_with("~$") {
+        return true;
+    }
+    if file_name.starts_with(".~lock.") && file_name.ends_with('#') {
+        return true;
+    }
+    let lower = file_name.to_ascii_lowercase();
+    if lower.starts_with("~wrl") && lower.ends_with(".tmp") {
+        return true;
+    }
+    lower.ends_with(".crdownload")
+        || lower.ends_with(".part")
+        || lower.ends_with(".opdownload")
+}
+
 /// Expands path macros such as `%USERPROFILE%`, `%HOME%`, `%DATE%`, `%TIME%`,
 /// `%YEAR%`, `%MONTH%`, `%DAY%`, `%COMPUTERNAME%`, and environment variables (`%VAR%`).
 pub fn expand_path_macros(raw: &str) -> String {

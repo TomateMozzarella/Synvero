@@ -2,6 +2,13 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.3] - 2026-12-27
+
+### Improved & Fixed
+- **Safe Automatic Exclusion of Office, LibreOffice & Browser Lock/Temp Files:** Added `FilterConfig.ignore_temp_lock_files` (enabled by default for both existing and new jobs, toggleable in *Advanced Options*) to reliably ignore unambiguous temporary lock files (`~$*`, `.~lock.*#`, `~WRL*.tmp`) and active browser downloads (`*.crdownload`, `*.part`, `*.opdownload`) without ever touching real user files.
+- **Automatic Stale Temp File Cleanup After Crashes / Power Loss:** `LocalEndpoint::scan` now automatically removes orphaned `.synvero.tmp.*` transfer files older than 1 hour while leaving active transfers untouched.
+- **Native Synvero Uninstaller Icon & Header:** Configured Tauri 2's native `uninstallerIcon` and `uninstallerHeaderImage` in `tauri.conf.json` so `uninstall.exe` displays the crisp Synvero logo and banner even when launched manually.
+
 ## [0.9.2] - 2026-12-26
 
 ### Improved & Fixed

@@ -2,7 +2,7 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use thiserror::Error;
 
 use crate::model::FilterConfig;
-use crate::paths::is_internal_artifact;
+use crate::paths::{is_internal_artifact, is_transient_lock_or_temp};
 
 #[derive(Debug, Error)]
 pub enum FilterError {
@@ -21,6 +21,7 @@ pub struct PathFilter {
     /// Negated exclude rules (`!pattern`) that re-include an otherwise excluded file.
     unexclude: Option<GlobSet>,
     ignored_root_dir: Option<String>,
+    ignore_temp_lock_files: bool,
 }
 
 impl PathFilter {
@@ -61,6 +62,7 @@ impl PathFilter {
             exclude,
             unexclude,
             ignored_root_dir: None,
+            ignore_temp_lock_files: config.ignore_temp_lock_files,
         })
     }
 
@@ -73,6 +75,10 @@ impl PathFilter {
 
     pub fn allows(&self, relative_path: &str) -> bool {
         if is_internal_artifact(relative_path) {
+            return false;
+        }
+
+        if self.ignore_temp_lock_files && is_transient_lock_or_temp(relative_path) {
             return false;
         }
 
@@ -145,6 +151,7 @@ mod tests {
         let filter = PathFilter::from_config(&FilterConfig {
             include_globs: vec![],
             exclude_globs: vec!["*.tmp".into(), "node_modules/**".into(), "Thumbs.db".into()],
+            ignore_temp_lock_files: true,
         })
         .unwrap();
 
@@ -153,7 +160,12 @@ mod tests {
         assert!(!filter.allows("sub/Thumbs.db"));
         assert!(!filter.allows("draft.tmp"));
         assert!(!filter.allows("node_modules/pkg/index.js"));
+        assert!(!filter.allows("finanzen/.~lock.Schuldenschein.xlsx#"));
+        assert!(!filter.allows("docs/~$Bericht.docx"));
+        assert!(!filter.allows("downloads/video.mp4.crdownload"));
+        assert!(filter.allows("finanzen/Schuldenschein.xlsx"));
         assert!(filter.allows("docs/readme.md"));
+        assert!(filter.allows("docs/part1.pdf"));
     }
 
     #[test]
@@ -161,6 +173,7 @@ mod tests {
         let filter = PathFilter::from_config(&FilterConfig {
             include_globs: vec!["*.pdf".into(), "photos/**".into()],
             exclude_globs: vec!["photos/private/**".into()],
+            ignore_temp_lock_files: true,
         })
         .unwrap();
 
@@ -176,6 +189,7 @@ mod tests {
             &FilterConfig {
                 include_globs: vec![],
                 exclude_globs: vec!["*.log".into(), "!important.log".into()],
+                ignore_temp_lock_files: true,
             },
             &[
                 "# comment line".into(),

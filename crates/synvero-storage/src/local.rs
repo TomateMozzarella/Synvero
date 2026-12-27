@@ -286,6 +286,22 @@ impl Endpoint for LocalEndpoint {
 
             let rel_str = rel.to_string_lossy().replace('\\', "/");
             let normalized = normalize_relative_path(&rel_str)?;
+            let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
+            if file_name.starts_with(TEMP_FILE_PREFIX) {
+                // Clean up orphaned temporary transfer files left behind by a crash or power loss
+                // once they are older than 1 hour (so active transfers are never touched).
+                if let Ok(meta) = dent.metadata() {
+                    if let Ok(mtime) = meta.modified() {
+                        if SystemTime::now()
+                            .duration_since(mtime)
+                            .is_ok_and(|age| age >= Duration::from_secs(3600))
+                        {
+                            let _ = fs::remove_file(dent.path());
+                        }
+                    }
+                }
+                continue;
+            }
             if is_internal_artifact(&normalized) || !filter.allows(&normalized) {
                 continue;
             }
@@ -1014,5 +1030,30 @@ mod tests {
         // Scan must never expose .synvero-versions files.
         let filter = PathFilter::from_config(&FilterConfig::default()).unwrap();
         assert!(endpoint.scan(&filter, false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn scan_cleans_up_stale_temp_files_only() {
+        let dir = tempdir().unwrap();
+        let endpoint = LocalEndpoint::new(dir.path());
+
+        let stale = dir.path().join(format!("{TEMP_FILE_PREFIX}stale-crash"));
+        let fresh = dir.path().join(format!("{TEMP_FILE_PREFIX}active-now"));
+        fs::write(&stale, b"partial").unwrap();
+        fs::write(&fresh, b"writing").unwrap();
+
+        let two_hours_ago = SystemTime::now() - Duration::from_secs(7200);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
+
+        let filter = PathFilter::from_config(&FilterConfig::default()).unwrap();
+        let entries = endpoint.scan(&filter, false).unwrap();
+        assert!(entries.is_empty());
+        assert!(!stale.exists(), "stale .synvero.tmp.* should be cleaned up");
+        assert!(fresh.exists(), "fresh .synvero.tmp.* must remain untouched");
     }
 }

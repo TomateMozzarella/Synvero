@@ -289,6 +289,8 @@ export const translations = {
     updatePhaseDownloading: "Downloading update",
     updatePhaseVerifying: "Verifying SHA-256 checksum...",
     updatePhaseInstalling: "Installing update & restarting Synvero...",
+    ignoreTempLockFiles:
+      "Automatically ignore Office/LibreOffice lock & partial download files (~$*, .~lock.*#, *.crdownload)",
   },
   de: {
     appTagline: "Dateisync",
@@ -578,6 +580,8 @@ export const translations = {
     updatePhaseDownloading: "Update wird heruntergeladen",
     updatePhaseVerifying: "SHA-256-Prüfsumme wird überprüft...",
     updatePhaseInstalling: "Update wird installiert & Synvero startet neu...",
+    ignoreTempLockFiles:
+      "Temporäre Office-/LibreOffice-Lock- & Download-Dateien automatisch ignorieren (~$*, .~lock.*#, *.crdownload)",
   },
 } as const;
 
