@@ -2,6 +2,14 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.7] - 2026-12-27
+
+### Improved & Polished
+- **True Overlapping Notification Stack:** Notifications in the bottom-right now stack like physical cards (slightly offset & scaled behind the newest notification) and smoothly fan out on hover so you can read and dismiss any card cleanly.
+- **Dedicated `Desktop` Notifications Tab:** Moved *Desktop Notifications* into its own `Desktop` tab right alongside `ntfy`, `Gotify`, `Webhook`, and `Email` in *Settings → Notifications*, replacing the old developer-jargon *Toast Test* label with the unified *Send test* button.
+- **In-App & Native Desktop Update Notifications:** Discovering a new Synvero version now appears directly in the in-app notification stack and fires a native Windows Action Center notification (when enabled in *Settings → Notifications*).
+- **Smoother Modal Close Button Hovers:** Unified all modal close (`×`) buttons (*Help & About*, *Job Wizard*, *Preview*, *Versions*) with a comfortable `32×32` target and a calmer 250ms hover transition.
+
 ## [0.9.6] - 2026-12-27
 
 ### Added & Polished

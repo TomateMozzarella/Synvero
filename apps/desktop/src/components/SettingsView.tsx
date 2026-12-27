@@ -40,7 +40,7 @@ interface Props {
 }
 
 type SettingsTab = "general" | "notifications" | "backup" | "diagnostics";
-type ProviderTab = "ntfy" | "gotify" | "webhook" | "email";
+type ProviderTab = "desktop" | "ntfy" | "gotify" | "webhook" | "email";
 
 export function SettingsView({
   prefs,
@@ -58,7 +58,7 @@ export function SettingsView({
 }: Props) {
   const t = getTranslations(prefs.language);
   const [subTab, setSubTab] = useState<SettingsTab>("general");
-  const [providerTab, setProviderTab] = useState<ProviderTab>("ntfy");
+  const [providerTab, setProviderTab] = useState<ProviderTab>("desktop");
   const [exportScope, setExportScope] = useState<ConfigExportScope>("all");
   const [gotifyTokenInput, setGotifyTokenInput] = useState("");
   const [smtpPassInput, setSmtpPassInput] = useState("");
@@ -329,24 +329,9 @@ export function SettingsView({
       {subTab === "notifications" && (
         <div className="grid w-full grid-cols-1 gap-4 lg:grid-cols-5">
           <div className="glass-card space-y-3 rounded-2xl p-5 lg:col-span-2">
-            <div className="flex items-center justify-between">
-              <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                {t.notificationEvents}
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleTestProvider("desktop")}
-                className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
-              >
-                Toast Test
-              </button>
+            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              {t.notificationEvents}
             </div>
-            <Toggle
-              checked={prefs.desktop_toasts}
-              onChange={(v) => void onUpdatePrefs({ ...prefs, desktop_toasts: v })}
-              label={t.desktopToasts}
-            />
-            <div className="border-t border-slate-100 pt-2.5 dark:border-slate-800" />
             <Toggle
               checked={prefs.notification_events.on_error}
               onChange={(v) =>
@@ -420,12 +405,13 @@ export function SettingsView({
           </div>
 
           <div className="glass-card space-y-4 rounded-2xl p-5 lg:col-span-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <SegmentedTabs
                 variant="subtle"
                 value={providerTab}
                 onChange={setProviderTab}
                 items={[
+                  { value: "desktop", label: "Desktop" },
                   { value: "ntfy", label: "ntfy" },
                   { value: "gotify", label: "Gotify" },
                   { value: "webhook", label: "Webhook" },
@@ -435,11 +421,22 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={() => void handleTestProvider(providerTab)}
-                className="inline-flex h-9 items-center rounded-xl bg-sky-500 px-3.5 text-xs font-medium text-white shadow-none transition hover:bg-sky-400"
+                className="inline-flex h-9 items-center rounded-xl bg-sky-600 px-3.5 text-xs font-medium text-white shadow-none transition duration-200 hover:bg-sky-500"
               >
                 {t.sendTest}
               </button>
             </div>
+
+            {providerTab === "desktop" && (
+              <div className="space-y-3">
+                <Toggle
+                  checked={prefs.desktop_toasts}
+                  onChange={(v) => void onUpdatePrefs({ ...prefs, desktop_toasts: v })}
+                  label={t.desktopToasts}
+                  description={t.desktopNotifDesc}
+                />
+              </div>
+            )}
 
             {providerTab === "ntfy" && (
               <div className="space-y-3">

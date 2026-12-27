@@ -1,9 +1,10 @@
-import { AlertCircle, X } from "lucide-react";
+import { useState } from "react";
+import { AlertCircle, Sparkles, X } from "lucide-react";
 import { AnimatedCheck } from "./AnimatedCheck";
 
 export interface ToastItem {
   id: number;
-  kind: "success" | "error";
+  kind: "success" | "error" | "info";
   message: string;
 }
 
@@ -13,26 +14,54 @@ interface Props {
 }
 
 export function ToastStack({ toasts, onDismiss }: Props) {
+  const [expanded, setExpanded] = useState(false);
+
   if (toasts.length === 0) return null;
+
+  // Render newest toast at depth 0 (front), older toasts stacked slightly behind it.
+  const ordered = [...toasts].reverse().slice(0, 4);
 
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed right-5 bottom-5 z-50 flex w-80 max-w-[calc(100vw-2.5rem)] flex-col gap-2"
+      onMouseEnter={() => setExpanded(true)}
+      onMouseLeave={() => setExpanded(false)}
+      style={{
+        height: expanded ? `${ordered.length * 72}px` : "76px",
+      }}
+      className="pointer-events-auto fixed right-5 bottom-5 z-50 w-84 max-w-[calc(100vw-2.5rem)] transition-[height] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
     >
-      {toasts.map((toast) => {
+      {ordered.map((toast, depth) => {
         const isErr = toast.kind === "error";
+        const isInfo = toast.kind === "info";
+        const collapsedY = -depth * 11;
+        const collapsedScale = Math.max(0.86, 1 - depth * 0.05);
+        const collapsedOpacity = depth === 0 ? 1 : depth === 1 ? 0.86 : depth === 2 ? 0.68 : 0;
+
+        const translateY = expanded ? -depth * 70 : collapsedY;
+        const scale = expanded ? 1 : collapsedScale;
+        const opacity = expanded ? 1 : collapsedOpacity;
+
         return (
           <div
             key={toast.id}
-            className={`animate-toast-in pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs shadow-lg backdrop-blur-xl ${
+            style={{
+              transform: `translateY(${translateY}px) scale(${scale})`,
+              opacity,
+              zIndex: 40 - depth * 10,
+            }}
+            className={`animate-toast-in absolute right-0 bottom-0 flex w-full items-start gap-2.5 rounded-2xl border px-3.5 py-3 text-xs shadow-lg backdrop-blur-xl transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               isErr
-                ? "border-rose-200/90 bg-rose-50/95 text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/90 dark:text-rose-200"
-                : "border-emerald-200/90 bg-white/92 text-slate-800 dark:border-emerald-500/30 dark:bg-slate-900/92 dark:text-slate-100"
+                ? "border-rose-200/90 bg-rose-50/95 text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/92 dark:text-rose-200"
+                : isInfo
+                  ? "border-sky-200/90 bg-sky-50/95 text-sky-900 dark:border-sky-400/30 dark:bg-slate-900/94 dark:text-sky-200"
+                  : "border-emerald-200/90 bg-white/95 text-slate-800 dark:border-emerald-500/30 dark:bg-slate-900/94 dark:text-slate-100"
             }`}
           >
             {isErr ? (
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
+            ) : isInfo ? (
+              <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-sky-500" />
             ) : (
               <AnimatedCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
             )}
@@ -40,7 +69,7 @@ export function ToastStack({ toasts, onDismiss }: Props) {
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}
-              className="rounded-md p-0.5 opacity-60 transition hover:opacity-100"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors duration-250 ease-out hover:bg-slate-900/10 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-white"
             >
               <X className="h-3.5 w-3.5" />
             </button>

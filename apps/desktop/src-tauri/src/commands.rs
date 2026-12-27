@@ -375,13 +375,37 @@ pub fn get_diagnostics(state: State<'_, AppState>) -> DiagnosticsSummary {
 }
 
 #[tauri::command]
-pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
+pub async fn check_for_updates(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<UpdateCheckResult, String> {
     let portable = state.service.paths().portable_mode;
-    tokio::task::spawn_blocking(move || {
+    let res = tokio::task::spawn_blocking(move || {
         synvero_engine::updater::check_for_updates(env!("CARGO_PKG_VERSION"), portable)
     })
     .await
-    .map_err(|e| format!("task join error: {e}"))?
+    .map_err(|e| format!("task join error: {e}"))??;
+
+    if res.update_available {
+        if let Ok(prefs) = state.service.get_preferences() {
+            if prefs.desktop_toasts && prefs.notification_events.on_update_available {
+                let is_de = prefs.language == synvero_core::LanguagePreference::De;
+                let title = if is_de {
+                    format!("Synvero v{} verfügbar", res.latest_version)
+                } else {
+                    format!("Synvero v{} available", res.latest_version)
+                };
+                let body = if is_de {
+                    "Klicke in Synvero auf „Jetzt aktualisieren“, um das Update direkt zu installieren."
+                } else {
+                    "Click \"Update now\" in Synvero to install the update directly."
+                };
+                let _ = app.notification().builder().title(title).body(body).show();
+            }
+        }
+    }
+
+    Ok(res)
 }
 
 #[tauri::command]

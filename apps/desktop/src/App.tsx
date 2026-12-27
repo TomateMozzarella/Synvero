@@ -128,13 +128,14 @@ export default function App() {
   const [bannerInfo, setBannerInfo] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(1);
+  const notifiedUpdateRef = useRef<string | null>(null);
 
-  const pushToast = useCallback((kind: "success" | "error", message: string) => {
+  const pushToast = useCallback((kind: "success" | "error" | "info", message: string) => {
     const id = toastIdRef.current++;
-    setToasts((prev) => [...prev.slice(-3), { id, kind, message }]);
+    setToasts((prev) => [...prev.slice(-4), { id, kind, message }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 4500);
+    }, 5200);
   }, []);
 
   const dismissToast = useCallback((id: number) => {
@@ -222,12 +223,16 @@ export default function App() {
     try {
       const res = await api.checkForUpdates();
       setUpdateInfo(res);
+      if (res.update_available && notifiedUpdateRef.current !== res.latest_version) {
+        notifiedUpdateRef.current = res.latest_version;
+        pushToast("info", `${t.updateAvailable}: Synvero v${res.latest_version}`);
+      }
     } catch {
       // Non-fatal if offline
     } finally {
       setCheckingUpdate(false);
     }
-  }, []);
+  }, [pushToast, t.updateAvailable]);
 
   const handleInstallUpdate = useCallback(async () => {
     setInstallingUpdate(true);

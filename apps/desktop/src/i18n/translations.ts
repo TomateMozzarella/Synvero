@@ -158,7 +158,9 @@ export const translations = {
     upToDate: "You are up to date",
     updateAvailable: "Update available",
     downloadUpdate: "Download on GitHub",
-    desktopToasts: "Desktop Notifications (Windows Toast)",
+    desktopToasts: "Desktop Notifications",
+    desktopNotifDesc:
+      "Shows native Windows Action Center notifications — both while the app is open and in the background via the daemon.",
     notificationEvents: "Notify me on",
     evError: "Transfer errors",
     evOffline: "Target offline",
@@ -449,7 +451,9 @@ export const translations = {
     upToDate: "Aktuellste Version installiert",
     updateAvailable: "Update verfügbar",
     downloadUpdate: "Auf GitHub laden",
-    desktopToasts: "Desktop-Benachrichtigungen (Windows-Toast)",
+    desktopToasts: "Desktop-Benachrichtigungen",
+    desktopNotifDesc:
+      "Zeigt native Windows-Benachrichtigungen im Info-Center an — sowohl bei geöffneter Oberfläche als auch im Hintergrund über den Daemon.",
     notificationEvents: "Benachrichtigen bei",
     evError: "Übertragungsfehler",
     evOffline: "Ziel nicht erreichbar",
