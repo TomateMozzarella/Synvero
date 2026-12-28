@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Bell,
-  Cpu,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
+  FileJson,
   FolderOpen,
   Lock,
   RefreshCw,
@@ -62,7 +62,8 @@ export function SettingsView({
   const t = getTranslations(prefs.language);
   const [subTab, setSubTab] = useState<SettingsTab>("general");
   const [providerTab, setProviderTab] = useState<ProviderTab>("desktop");
-  const [exportScope, setExportScope] = useState<ConfigExportScope>("all");
+  const [includeJobs, setIncludeJobs] = useState(true);
+  const [includeSettings, setIncludeSettings] = useState(true);
   const [protectExport, setProtectExport] = useState(false);
   const [exportPassword, setExportPassword] = useState("");
   const [showExportPassword, setShowExportPassword] = useState(false);
@@ -75,6 +76,13 @@ export function SettingsView({
   const [smtpPassInput, setSmtpPassInput] = useState("");
   const [daemonStatus, setDaemonStatus] = useState<DaemonStatus | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const resolvedExportScope: ConfigExportScope =
+    includeJobs && includeSettings
+      ? "all"
+      : includeJobs
+        ? "jobs_only"
+        : "preferences_only";
 
   const refreshDaemonStatus = async () => {
     try {
@@ -119,18 +127,20 @@ export function SettingsView({
 
   const handleExport = async () => {
     onBanner(null, null);
+    if (!includeJobs && !includeSettings) return;
     const pw = protectExport ? exportPassword.trim() : "";
     if (protectExport && !pw) {
       onBanner(null, t.backupPasswordPlaceholder);
       return;
     }
     try {
-      const data = await api.exportConfigToml(exportScope, pw || undefined);
+      const data = await api.exportConfigToml(resolvedExportScope, pw || undefined);
+      const stamp = new Date().toISOString().slice(0, 10);
       const blob = new Blob([data], { type: "text/plain;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `synvero-${exportScope}.synvero`;
+      a.download = `synvero-backup-${stamp}.synvero`;
       a.click();
       URL.revokeObjectURL(url);
       if (pw) {
@@ -157,7 +167,7 @@ export function SettingsView({
         return;
       }
       setPendingEncryptedImport(null);
-      await api.importConfigToml(raw, exportScope);
+      await api.importConfigToml(raw, resolvedExportScope);
       await onReloadAll();
       onBanner(t.importSuccess, null);
     } catch (err) {
@@ -169,7 +179,7 @@ export function SettingsView({
     if (!pendingEncryptedImport) return;
     onBanner(null, null);
     try {
-      await api.importConfigToml(pendingEncryptedImport.raw, exportScope, importPassword);
+      await api.importConfigToml(pendingEncryptedImport.raw, resolvedExportScope, importPassword);
       setPendingEncryptedImport(null);
       setImportPassword("");
       await onReloadAll();
@@ -177,6 +187,28 @@ export function SettingsView({
     } catch (err) {
       onBanner(null, String(err));
     }
+  };
+
+  const handleExportDiagnostics = () => {
+    onBanner(null, null);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const payload = {
+      generated_at: new Date().toISOString(),
+      app_info: appInfo,
+      daemon_status: daemonStatus,
+      crash_reports: diagnostics?.crash_reports ?? [],
+      recent_log_lines: (diagnostics?.recent_log_lines ?? []).slice(-100),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `synvero-diagnostics-${stamp}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onBanner(t.diagnosticsExported, null);
   };
 
   const tabs: [SettingsTab, string, typeof Sliders][] = [
@@ -200,6 +232,9 @@ export function SettingsView({
       {subTab === "general" && (
         <div className="grid w-full grid-cols-1 gap-4 lg:grid-cols-2">
           <div className="glass-card space-y-4 rounded-2xl p-5">
+            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              {t.appearanceTitle}
+            </div>
             <div className="flex items-center justify-between gap-3">
               <span className="text-sm font-medium">{t.language}</span>
               <SegmentedTabs
@@ -224,17 +259,57 @@ export function SettingsView({
                 ]}
               />
             </div>
+
+            <div className="border-t border-slate-200/70 pt-3.5 dark:border-white/[0.07]">
+              <Toggle
+                checked={prefs.reduce_motion}
+                onChange={(v) => void onUpdatePrefs({ ...prefs, reduce_motion: v })}
+                label={t.reduceMotion}
+                description={t.reduceMotionHint}
+              />
+            </div>
           </div>
 
           <div className="glass-card space-y-3.5 rounded-2xl p-5">
-            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              {t.autostartTitle}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                {t.autostartTitle}
+              </div>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
+                  daemonStatus?.running
+                    ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    : "bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    daemonStatus?.running ? "bg-emerald-500" : "bg-slate-400"
+                  }`}
+                />
+                {daemonStatus?.running
+                  ? `${t.daemonRunning}${
+                      daemonStatus.memory_bytes
+                        ? ` · ${(daemonStatus.memory_bytes / (1024 * 1024)).toFixed(1)} MiB`
+                        : ""
+                    }`
+                  : t.daemonStopped}
+              </span>
             </div>
+
+            <Toggle
+              checked={prefs.use_background_daemon}
+              onChange={(v) => void handleToggleDaemonPref(v)}
+              label={t.useBackgroundDaemon}
+              description={t.daemonHint}
+            />
+
             <Toggle
               checked={prefs.start_on_boot}
               onChange={(v) => void onUpdatePrefs({ ...prefs, start_on_boot: v })}
               label={t.startOnBoot}
             />
+
             {prefs.use_background_daemon ? (
               <p className="rounded-xl bg-slate-100/70 px-3.5 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-white/[0.04] dark:text-slate-300">
                 {t.daemonAutostartHint}
@@ -256,38 +331,7 @@ export function SettingsView({
           </div>
 
           <div className="glass-card space-y-3.5 rounded-2xl p-5 lg:col-span-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                <Cpu className="h-3.5 w-3.5 text-sky-500" />
-                {t.daemonTitle}
-              </div>
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
-                  daemonStatus?.running
-                    ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                    : "bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    daemonStatus?.running ? "bg-emerald-500" : "bg-slate-400"
-                  }`}
-                />
-                {daemonStatus?.running
-                  ? `${t.daemonRunning}${daemonStatus.pid ? ` (PID ${daemonStatus.pid})` : ""}`
-                  : t.daemonStopped}
-              </span>
-            </div>
-            <Toggle
-              checked={prefs.use_background_daemon}
-              onChange={(v) => void handleToggleDaemonPref(v)}
-              label={t.useBackgroundDaemon}
-              description={t.daemonHint}
-            />
-          </div>
-
-          <div className="glass-card space-y-3.5 rounded-2xl p-5 lg:col-span-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-3">
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                 {t.updatesTitle}
               </div>
@@ -295,7 +339,7 @@ export function SettingsView({
                 type="button"
                 disabled={checkingUpdate}
                 onClick={() => void onCheckUpdate()}
-                className="glass-surface inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium hover:bg-white/90 disabled:opacity-40 dark:hover:bg-white/[0.1]"
+                className="glass-surface inline-flex h-8 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium hover:bg-white/90 disabled:opacity-40 dark:hover:bg-white/[0.1]"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
                 {t.checkNow}
@@ -305,6 +349,7 @@ export function SettingsView({
               checked={prefs.check_updates_on_startup}
               onChange={(v) => void onUpdatePrefs({ ...prefs, check_updates_on_startup: v })}
               label={t.checkUpdatesStartup}
+              description={t.checkUpdatesHint}
             />
             {updateInfo && (
               <div className="space-y-2.5 rounded-xl bg-slate-100/70 px-3.5 py-2.5 text-xs dark:bg-white/[0.04]">
@@ -766,132 +811,144 @@ export function SettingsView({
       )}
 
       {subTab === "backup" && (
-        <div className="glass-card w-full space-y-5 rounded-2xl p-6">
-          <div className="text-sm font-semibold">{t.configBackupTitle}</div>
-          <div className="flex flex-wrap gap-2">
-            {(
-              [
-                ["all", t.scopeAll],
-                ["jobs_only", t.scopeJobs],
-                ["preferences_only", t.scopePrefs],
-              ] as [ConfigExportScope, string][]
-            ).map(([scope, label]) => (
-              <button
-                key={scope}
-                type="button"
-                onClick={() => setExportScope(scope)}
-                className={`h-9 rounded-xl border px-3.5 text-xs font-medium transition ${
-                  exportScope === scope
-                    ? "border-sky-500/70 bg-sky-600/12 text-sky-700 dark:text-sky-300"
-                    : "border-slate-200/80 text-slate-600 hover:bg-slate-100/70 dark:border-white/[0.08] dark:text-slate-300 dark:hover:bg-white/[0.06]"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <div className="space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/60 p-4 dark:border-white/[0.08] dark:bg-white/[0.03]">
-            <Toggle
-              checked={protectExport}
-              onChange={(v) => {
-                setProtectExport(v);
-                if (!v) setExportPassword("");
-              }}
-              label={t.backupPasswordToggle}
-              description={t.backupPasswordHint}
-            />
-            {protectExport && (
-              <div className="relative max-w-md pt-1">
-                <Lock className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 pt-0.5 text-slate-400" />
-                <input
-                  type={showExportPassword ? "text" : "password"}
-                  value={exportPassword}
-                  onChange={(e) => setExportPassword(e.target.value)}
-                  placeholder={t.backupPasswordPlaceholder}
-                  className="h-9 w-full rounded-xl border border-slate-200/90 bg-white pr-9 pl-9 text-xs text-slate-800 outline-none transition focus:border-sky-500 dark:border-white/[0.1] dark:bg-slate-900/70 dark:text-slate-100"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowExportPassword((v) => !v)}
-                  className="absolute top-1/2 right-2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 transition-colors duration-200 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-white"
-                >
-                  {showExportPassword ? (
-                    <EyeOff className="h-3.5 w-3.5" />
-                  ) : (
-                    <Eye className="h-3.5 w-3.5" />
-                  )}
-                </button>
+        <div className="grid w-full grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="glass-card flex flex-col justify-between space-y-4 rounded-2xl p-5">
+            <div className="space-y-4">
+              <div>
+                <div className="text-sm font-semibold">{t.exportCardTitle}</div>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  {t.exportCardDesc}
+                </p>
               </div>
-            )}
-          </div>
 
-          <div className="flex flex-wrap gap-2.5 pt-1">
-            <button
-              type="button"
-              onClick={() => void handleExport()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-xs font-medium text-white shadow-none transition hover:bg-sky-500"
-            >
-              <Download className="h-3.5 w-3.5" />
-              {t.exportConfig}
-            </button>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="glass-surface inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              {t.importConfig}
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".synvero,.toml,text/plain"
-              className="hidden"
-              onChange={(e) => void handleImport(e)}
-            />
-          </div>
-
-          {pendingEncryptedImport && (
-            <div className="space-y-3 rounded-xl border border-sky-300/60 bg-sky-50/70 p-4 text-xs dark:border-sky-500/30 dark:bg-sky-950/30">
-              <div className="flex items-center gap-2 font-medium text-sky-900 dark:text-sky-200">
-                <Lock className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-                <span>{pendingEncryptedImport.fileName}</span>
-              </div>
-              <p className="text-slate-600 dark:text-slate-300">{t.backupPasswordRequired}</p>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="password"
-                  value={importPassword}
-                  onChange={(e) => setImportPassword(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && importPassword) void handleDecryptImport();
-                  }}
-                  placeholder={t.backupPasswordPlaceholder}
-                  className="h-9 w-64 rounded-xl border border-slate-200/90 bg-white px-3 text-xs text-slate-800 outline-none transition focus:border-sky-500 dark:border-white/[0.1] dark:bg-slate-900/70 dark:text-slate-100"
+              <div className="space-y-3 border-t border-slate-200/70 pt-3.5 dark:border-white/[0.07]">
+                <Toggle
+                  checked={includeJobs}
+                  onChange={setIncludeJobs}
+                  label={t.includeJobs}
                 />
-                <button
-                  type="button"
-                  disabled={!importPassword}
-                  onClick={() => void handleDecryptImport()}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-xs font-medium text-white transition hover:bg-sky-500 disabled:opacity-40"
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  {t.backupDecryptImport}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPendingEncryptedImport(null);
-                    setImportPassword("");
+                <Toggle
+                  checked={includeSettings}
+                  onChange={setIncludeSettings}
+                  label={t.includeSettings}
+                />
+                <Toggle
+                  checked={protectExport}
+                  onChange={(v) => {
+                    setProtectExport(v);
+                    if (!v) setExportPassword("");
                   }}
-                  className="h-9 rounded-xl px-3 text-xs font-medium text-slate-500 transition hover:bg-slate-200/60 dark:text-slate-400 dark:hover:bg-white/10"
-                >
-                  {t.cancel}
-                </button>
+                  label={t.backupPasswordToggle}
+                  description={t.backupPasswordHint}
+                />
+                {protectExport && (
+                  <div className="relative pt-1">
+                    <Lock className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 pt-0.5 text-slate-400" />
+                    <input
+                      type={showExportPassword ? "text" : "password"}
+                      value={exportPassword}
+                      onChange={(e) => setExportPassword(e.target.value)}
+                      placeholder={t.backupPasswordPlaceholder}
+                      className="h-9 w-full rounded-xl border border-slate-200/90 bg-white pr-9 pl-9 text-xs text-slate-800 outline-none transition focus:border-sky-500 dark:border-white/[0.1] dark:bg-slate-900/70 dark:text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowExportPassword((v) => !v)}
+                      className="absolute top-1/2 right-2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 transition-colors duration-200 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-white"
+                    >
+                      {showExportPassword ? (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
-          )}
+
+            <div className="pt-1">
+              <button
+                type="button"
+                disabled={!includeJobs && !includeSettings}
+                onClick={() => void handleExport()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-xs font-medium text-white shadow-none transition hover:bg-sky-500 disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {t.exportConfig}
+              </button>
+            </div>
+          </div>
+
+          <div className="glass-card flex flex-col justify-between space-y-4 rounded-2xl p-5">
+            <div className="space-y-4">
+              <div>
+                <div className="text-sm font-semibold">{t.importCardTitle}</div>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  {t.importCardDesc}
+                </p>
+              </div>
+
+              {pendingEncryptedImport && (
+                <div className="space-y-3 rounded-xl border border-sky-300/60 bg-sky-50/70 p-4 text-xs dark:border-sky-500/30 dark:bg-sky-950/30">
+                  <div className="flex items-center gap-2 font-medium text-sky-900 dark:text-sky-200">
+                    <Lock className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                    <span className="truncate">{pendingEncryptedImport.fileName}</span>
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300">{t.backupPasswordRequired}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="password"
+                      value={importPassword}
+                      onChange={(e) => setImportPassword(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && importPassword) void handleDecryptImport();
+                      }}
+                      placeholder={t.backupPasswordPlaceholder}
+                      className="h-9 min-w-0 flex-1 rounded-xl border border-slate-200/90 bg-white px-3 text-xs text-slate-800 outline-none transition focus:border-sky-500 dark:border-white/[0.1] dark:bg-slate-900/70 dark:text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      disabled={!importPassword}
+                      onClick={() => void handleDecryptImport()}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 text-xs font-medium text-white transition hover:bg-sky-500 disabled:opacity-40"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      {t.backupDecryptImport}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingEncryptedImport(null);
+                        setImportPassword("");
+                      }}
+                      className="h-9 rounded-xl px-3 text-xs font-medium text-slate-500 transition hover:bg-slate-200/60 dark:text-slate-400 dark:hover:bg-white/10"
+                    >
+                      {t.cancel}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="glass-surface inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {t.importConfig}
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".synvero,.toml,text/plain"
+                className="hidden"
+                onChange={(e) => void handleImport(e)}
+              />
+            </div>
+          </div>
         </div>
       )}
 
@@ -911,32 +968,45 @@ export function SettingsView({
                   {appInfo.config_path}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => void api.openInExplorer(appInfo.logs_dir)}
-                className="glass-surface inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
-              >
-                <FolderOpen className="h-3.5 w-3.5 text-sky-500" />
-                {t.openLogsFolder}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void api.openInExplorer(appInfo.logs_dir)}
+                  className="glass-surface inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                  {t.openLogsFolder}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportDiagnostics}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 text-xs font-medium text-white transition hover:bg-sky-500"
+                >
+                  <FileJson className="h-3.5 w-3.5" />
+                  {t.exportDiagnostics}
+                </button>
+              </div>
             </div>
           )}
 
           {diagnostics && (
             <div className="glass-card space-y-3 rounded-2xl p-5 text-xs">
-              <div className="flex items-center justify-between">
-                <div>
-                  <span className="text-slate-500 dark:text-slate-400">{t.crashReports}: </span>
-                  <span className="font-mono">
-                    {diagnostics.crash_reports.length > 0
-                      ? diagnostics.crash_reports.join(", ")
-                      : t.noCrashReports}
-                  </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="text-sm font-semibold">{t.liveLogsTitle}</div>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">{t.crashReports}: </span>
+                    <span className="font-mono">
+                      {diagnostics.crash_reports.length > 0
+                        ? diagnostics.crash_reports.join(", ")
+                        : t.noCrashReports}
+                    </span>
+                  </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => void onReloadAll()}
-                  className="glass-surface inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
+                  className="glass-surface inline-flex h-8 items-center gap-1.5 rounded-xl px-3 text-xs font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   {t.refresh}

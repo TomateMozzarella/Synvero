@@ -180,7 +180,7 @@ export type EmailConfig = { enabled: boolean, smtp_host: string, smtp_port: numb
  */
 password_configured: boolean, };
 
-export type AppPreferences = { language: LanguagePreference, theme: ThemePreference, onboarding_completed: boolean, check_updates_on_startup: boolean, start_on_boot: boolean, start_minimized_to_tray: boolean, close_to_tray: boolean, 
+export type AppPreferences = { language: LanguagePreference, theme: ThemePreference, reduce_motion: boolean, onboarding_completed: boolean, check_updates_on_startup: boolean, start_on_boot: boolean, start_minimized_to_tray: boolean, close_to_tray: boolean, 
 /**
  * Delegate background syncing to the standalone headless `synvero-daemon` process.
  */

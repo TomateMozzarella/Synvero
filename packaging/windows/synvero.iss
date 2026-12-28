@@ -39,7 +39,12 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 RestartApplications=no
-ShowLanguageDialog=auto
+ShowLanguageDialog=yes
+LanguageDetectionMethod=none
+DisableWelcomePage=yes
+DisableDirPage=auto
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
 ChangesAssociations=no
 
 [Languages]
@@ -47,10 +52,13 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 
 [CustomMessages]
+english.AutostartTask=Start Background Daemon automatically on Windows login
+german.AutostartTask=Hintergrund-Daemon beim Windows-Start automatisch starten
 english.RemoveUserDataPrompt=Do you also want to delete Synvero application data (settings, sync jobs, database, and logs)?
 german.RemoveUserDataPrompt=Möchtest du auch alle Synvero-Anwendungsdaten (Einstellungen, Sync-Aufträge, Datenbank & Logs) löschen?
 
 [Tasks]
+Name: "autostart"; Description: "{cm:AutostartTask}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
@@ -58,6 +66,9 @@ Source: "..\..\target\release\synvero.exe"; DestDir: "{app}"; Flags: ignoreversi
 Source: "..\..\target\release\synvero-daemon.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\target\release\synvero-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SynveroDaemon"; ValueData: """{app}\synvero-daemon.exe"""; Tasks: autostart; Flags: uninsdeletevalue
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   ArrowRight,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ChevronUp,
   Cloud,
@@ -1350,8 +1351,9 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
           <button
             type="button"
             onClick={step === 0 ? onClose : () => setStep(step - 1)}
-            className="rounded-xl px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/75 px-4 py-2 text-sm font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-100 dark:border-white/[0.12] dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.08]"
           >
+            {step > 0 && <ChevronLeft className="h-4 w-4" />}
             {step === 0 ? t.cancel : t.back}
           </button>
           {step < steps.length - 1 ? (

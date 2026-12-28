@@ -2,6 +2,15 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.12] - 2026-12-28
+
+### Improved & Polished
+- **Unified General Settings & Reduce Motion:** Merged *Startup & Tray* and *Background Daemon* into one clean **Startup & Background Daemon** card (renamed from *Headless Background Daemon*, removed CPU icon, added live RAM pill), added an in-app **Reduce motion & animations** toggle (`AppPreferences.reduce_motion`), and refined the *Updates* card with a periodic-check description and clearer *Check for updates* button.
+- **Redesigned Backup & Import (2-Card Layout):** Split Export and Import into two side-by-side cards with clean toggles (*Include sync jobs*, *Include app settings*, optional *AES-256 password protection*), dated `.synvero` exports, and an inline password prompt for encrypted backups.
+- **Diagnostics Bundle Export:** Added an **Export diagnostics** button in *Settings → Diagnostics* that saves a secret-free `synvero-diagnostics-YYYY-MM-DD.json` bundle (runtime info, daemon status, crash reports, and recent 100 log lines) alongside the native *Open Logs Folder* button.
+- **Streamlined Inno Setup 6 Installer:** Reduced setup clicks by removing redundant Welcome, Start Menu Folder, and Ready pages (`DisableWelcomePage`, `DisableProgramGroupPage`, `DisableReadyPage`, `DisableDirPage=auto`), always starting with the Language picker (English default, German selectable), and adding an explicit Windows login **Autostart** option.
+- **UI Polish:** Green status dot (`bg-emerald-500`) for the running Daemon in the sidebar, thicker top *Update available* banner pill (`rounded-2xl px-5 py-3.5`), and a permanently bordered *Back* button with left chevron (`<`) in the *New Sync Job* wizard.
+
 ## [0.9.11] - 2026-12-28
 
 ### Packaging & Installer

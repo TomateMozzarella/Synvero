@@ -696,6 +696,8 @@ pub struct AppPreferences {
     #[serde(default)]
     pub theme: ThemePreference,
     #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default)]
     pub onboarding_completed: bool,
     #[serde(default = "default_true")]
     pub check_updates_on_startup: bool,
@@ -727,6 +729,7 @@ impl Default for AppPreferences {
         Self {
             language: LanguagePreference::En,
             theme: ThemePreference::System,
+            reduce_motion: false,
             onboarding_completed: false,
             check_updates_on_startup: true,
             start_on_boot: true,
