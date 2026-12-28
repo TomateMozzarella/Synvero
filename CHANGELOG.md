@@ -2,6 +2,13 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.11] - 2026-12-28
+
+### Packaging & Installer
+- **Modern Inno Setup 6 Windows Installer:** Replaced the legacy NSIS setup with a modern **Inno Setup 6** installer (`packaging/windows/synvero.iss`) featuring `WizardStyle=modern`, High-DPI Synvero branding (`inno-sidebar.bmp` & `inno-small.bmp`), crisp multi-res installer & uninstaller icons, native German & English localization (`ShowLanguageDialog=auto`), GPL-3.0 license page, and optional desktop shortcut.
+- **Automatic Legacy NSIS Migration:** Installing v0.9.11 automatically and synchronously cleans up any previous NSIS uninstaller entry so Synvero never appears twice under *Windows → Installed Apps*, while keeping all settings, sync jobs, and database intact.
+- **Clean Uninstall & Silent In-App Upgrades:** Updated the in-app updater to invoke Inno Setup with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`, gracefully stopping `synvero.exe` and `synvero-daemon.exe` before upgrading and automatically relaunching Synvero visibly upon completion. Interactive uninstalls cleanly prompt (DE/EN) whether to keep or remove user data and remove Windows Run autostart entries.
+
 ## [0.9.10] - 2026-12-27
 
 ### Fixed & Polished

@@ -247,10 +247,10 @@ where
                 dest_path.display()
             ))
         } else {
-            // Run NSIS silent upgrade (/S). hooks.nsh stops running synvero & daemon safely
+            // Run Inno Setup silent upgrade. synvero.iss stops running synvero & daemon safely
             // and relaunches synvero.exe visibly upon completion.
             std::process::Command::new(&dest_path)
-                .arg("/S")
+                .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map_err(|e| format!("Failed to launch installer: {e}"))?;

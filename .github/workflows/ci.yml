@@ -115,9 +115,23 @@ jobs:
       - name: Build Synvero CLI & Headless Daemon (release)
         run: cargo build --release --locked -p synvero-cli -p synvero-daemon
 
-      - name: Build Windows NSIS installer (.exe)
+      - name: Build Synvero Desktop binary (release)
         working-directory: apps/desktop
-        run: npx --yes @tauri-apps/cli@^2 build --bundles nsis --config '{"bundle":{"resources":{"../../../target/release/synvero-daemon.exe":"synvero-daemon.exe"}}}'
+        run: npx --yes @tauri-apps/cli@^2 build --no-bundle
+
+      - name: Build Windows Inno Setup installer (.exe)
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          if (-not $iscc) {
+            $fallback = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $fallback) { $iscc = $fallback }
+          }
+          if (-not $iscc) {
+            throw "Inno Setup Compiler (ISCC.exe) not found on runner."
+          }
+          & $iscc "/DMyAppVersion=$($env:APP_VERSION)" "packaging\windows\synvero.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package Windows Portable ZIP
         shell: pwsh
@@ -135,7 +149,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: synvero-windows-installer
-          path: target/release/bundle/nsis/*.exe
+          path: dist-inno/*.exe
           if-no-files-found: error
 
       - name: Upload Windows Portable (.zip)
