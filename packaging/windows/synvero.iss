@@ -6,7 +6,7 @@
 #endif
 
 #define MyAppName "Synvero"
-#define MyAppPublisher "Synvero Contributors"
+#define MyAppPublisher "Synvero"
 #define MyAppURL "https://github.com/TomateMozzarella/Synvero"
 #define MyAppExeName "synvero.exe"
 

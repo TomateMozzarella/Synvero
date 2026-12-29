@@ -2,6 +2,14 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.14] - 2026-12-29
+
+### Polished
+- **Diagnostics Runtime Tiles:** Added 4 summary tiles inside *Settings → Diagnostics* (*Installed version*, *Platform*, *Daemon RAM*, and *Daemon uptime*) matching Haven's clean diagnostics overview.
+- **Activity Tab-Glide Height (`h-11`):** Aligned Activity's filter `SegmentedTabs` (`size="lg"`) with Settings' main tabs so both share the exact same `h-11` height.
+- **Fuller Update Banner:** Increased the top *Update available* banner height (`px-5 py-4`) with a full `h-10` *Update now* button.
+- **Clean Windows Publisher Name:** Set the Inno Setup installer publisher to `Synvero` (instead of `Synvero Contributors`).
+
 ## [0.9.13] - 2026-12-29
 
 ### Polished & Unified

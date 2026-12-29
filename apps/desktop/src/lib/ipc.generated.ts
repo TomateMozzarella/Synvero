@@ -186,7 +186,7 @@ export type AppPreferences = { language: LanguagePreference, theme: ThemePrefere
  */
 use_background_daemon: boolean, desktop_toasts: boolean, notification_events: NotificationEventsConfig, ntfy: NtfyConfig, gotify: GotifyConfig, webhook: WebhookConfig, email: EmailConfig, };
 
-export type AppInfo = { version: string, portable_mode: boolean, config_path: string, data_dir: string, logs_dir: string, };
+export type AppInfo = { version: string, platform: string, portable_mode: boolean, config_path: string, data_dir: string, logs_dir: string, };
 
 export type UpdateCheckResult = { current_version: string, latest_version: string, update_available: boolean, release_url: string, release_notes: string, asset_name: string | null, download_url: string | null, };
 

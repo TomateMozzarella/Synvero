@@ -48,6 +48,7 @@ impl SynveroService {
     pub fn app_info(&self) -> AppInfo {
         AppInfo {
             version: env!("CARGO_PKG_VERSION").to_string(),
+            platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
             portable_mode: self.paths.portable_mode,
             config_path: self.paths.config_file().display().to_string(),
             data_dir: self.paths.data_dir.display().to_string(),

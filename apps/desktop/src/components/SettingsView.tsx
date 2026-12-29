@@ -912,36 +912,71 @@ export function SettingsView({
       {subTab === "diagnostics" && (
         <div className="grid w-full grid-cols-1 gap-4">
           {appInfo && (
-            <div className="glass-card flex flex-wrap items-center justify-between gap-4 rounded-2xl p-5 text-xs">
-              <div className="space-y-1">
-                <div className="text-sm font-semibold">{t.storageInfo}</div>
-                <div>
-                  <span className="text-slate-500 dark:text-slate-400">{t.modeLabel}: </span>
-                  <span className="font-medium">
-                    {appInfo.portable_mode ? t.modePortable : t.modeInstalled}
-                  </span>
+            <div className="glass-card space-y-4 rounded-2xl p-5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="text-sm font-semibold">{t.storageInfo}</div>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">{t.modeLabel}: </span>
+                    <span className="font-medium">
+                      {appInfo.portable_mode ? t.modePortable : t.modeInstalled}
+                    </span>
+                  </div>
+                  <div className="break-all font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    {appInfo.config_path}
+                  </div>
                 </div>
-                <div className="break-all font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                  {appInfo.config_path}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void api.openInExplorer(appInfo.logs_dir)}
+                    className="glass-surface inline-flex h-10 items-center gap-2 rounded-xl px-4 text-sm font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
+                  >
+                    <FolderOpen className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                    {t.openLogsFolder}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportDiagnostics}
+                    className="inline-flex h-10 items-center gap-2 rounded-xl bg-sky-600 px-4 text-sm font-medium text-white transition hover:bg-sky-500"
+                  >
+                    <FileJson className="h-4 w-4" />
+                    {t.exportDiagnostics}
+                  </button>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void api.openInExplorer(appInfo.logs_dir)}
-                  className="glass-surface inline-flex h-10 items-center gap-2 rounded-xl px-4 text-sm font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
-                >
-                  <FolderOpen className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-                  {t.openLogsFolder}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleExportDiagnostics}
-                  className="inline-flex h-10 items-center gap-2 rounded-xl bg-sky-600 px-4 text-sm font-medium text-white transition hover:bg-sky-500"
-                >
-                  <FileJson className="h-4 w-4" />
-                  {t.exportDiagnostics}
-                </button>
+
+              <div className="grid grid-cols-2 gap-3 border-t border-slate-200/70 pt-4 lg:grid-cols-4 dark:border-white/[0.07]">
+                <div className="rounded-xl border border-slate-200/80 bg-white/60 px-4 py-3 dark:border-white/[0.08] dark:bg-white/[0.03]">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {t.diagInstalledVersion}
+                  </div>
+                  <div className="mt-1 text-sm font-semibold">v{appInfo.version}</div>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 bg-white/60 px-4 py-3 dark:border-white/[0.08] dark:bg-white/[0.03]">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">{t.diagPlatform}</div>
+                  <div className="mt-1 text-sm font-semibold">{appInfo.platform}</div>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 bg-white/60 px-4 py-3 dark:border-white/[0.08] dark:bg-white/[0.03]">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {t.diagDaemonRam}
+                  </div>
+                  <div className="mt-1 text-sm font-semibold">
+                    {daemonStatus?.running && daemonStatus.memory_bytes
+                      ? `${(daemonStatus.memory_bytes / (1024 * 1024)).toFixed(1)} MiB`
+                      : "—"}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 bg-white/60 px-4 py-3 dark:border-white/[0.08] dark:bg-white/[0.03]">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {t.diagDaemonUptime}
+                  </div>
+                  <div className="mt-1 text-sm font-semibold">
+                    {daemonStatus?.running
+                      ? formatUptime(daemonStatus.uptime_secs, prefs.language)
+                      : "—"}
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -1042,4 +1077,17 @@ function parseLogLine(line: string): {
     };
   }
   return { timestamp: null, level: null, target: null, message: line };
+}
+
+function formatUptime(secs: number, lang: "en" | "de"): string {
+  if (secs < 60) return "< 1m";
+  const totalMins = Math.floor(secs / 60);
+  const days = Math.floor(totalMins / (60 * 24));
+  const hours = Math.floor((totalMins % (60 * 24)) / 60);
+  const mins = totalMins % 60;
+  const hLabel = lang === "de" ? "Std" : "h";
+  const dLabel = lang === "de" ? "T" : "d";
+  if (days > 0) return `${days}${dLabel} ${hours} ${hLabel}`;
+  if (hours > 0) return `${hours} ${hLabel} ${mins}m`;
+  return `${mins}m`;
 }

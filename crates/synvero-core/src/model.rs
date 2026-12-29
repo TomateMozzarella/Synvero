@@ -749,6 +749,7 @@ impl Default for AppPreferences {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct AppInfo {
     pub version: String,
+    pub platform: String,
     pub portable_mode: bool,
     pub config_path: String,
     pub data_dir: String,
