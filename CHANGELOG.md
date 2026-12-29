@@ -2,6 +2,11 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.15] - 2026-12-29
+
+### Polished
+- **Diagnostics Refresh Icon Accent:** Styled the *Refresh* icon in *Settings → Diagnostics* with the sky-blue accent (`text-sky-600 dark:text-sky-400`) to match the *Open Logs Folder* icon.
+
 ## [0.9.14] - 2026-12-29
 
 ### Polished

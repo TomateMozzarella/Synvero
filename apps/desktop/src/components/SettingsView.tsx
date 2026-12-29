@@ -1000,7 +1000,7 @@ export function SettingsView({
                   onClick={() => void onReloadAll()}
                   className="glass-surface inline-flex h-10 items-center gap-2 rounded-xl px-4 text-sm font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
                 >
-                  <RefreshCw className="h-4 w-4" />
+                  <RefreshCw className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                   {t.refresh}
                 </button>
               </div>
