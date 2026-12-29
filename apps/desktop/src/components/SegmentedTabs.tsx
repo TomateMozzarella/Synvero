@@ -12,6 +12,7 @@ interface Props<T extends string> {
   value: T;
   onChange: (value: T) => void;
   variant?: "surface" | "subtle";
+  size?: "md" | "lg";
 }
 
 export function SegmentedTabs<T extends string>({
@@ -19,6 +20,7 @@ export function SegmentedTabs<T extends string>({
   value,
   onChange,
   variant = "surface",
+  size = "md",
 }: Props<T>) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -36,7 +38,7 @@ export function SegmentedTabs<T extends string>({
   useLayoutEffect(() => {
     measure();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value, items.map((i) => i.label).join("|")]);
+  }, [value, size, items.map((i) => i.label).join("|")]);
 
   useEffect(() => {
     const onResize = () => measure();
@@ -45,10 +47,13 @@ export function SegmentedTabs<T extends string>({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
 
+  const heightCls = size === "lg" ? "h-11" : "h-10";
+  const btnHeightCls = size === "lg" ? "h-9" : "h-8";
+
   const wrapperClass =
     variant === "surface"
-      ? "glass-surface relative inline-flex h-10 items-center rounded-xl p-1"
-      : "relative inline-flex h-10 items-center rounded-xl bg-slate-200/70 p-1 dark:bg-white/[0.06]";
+      ? `glass-surface relative inline-flex ${heightCls} items-center rounded-xl p-1`
+      : `relative inline-flex ${heightCls} items-center rounded-xl bg-slate-200/70 p-1 dark:bg-white/[0.06]`;
 
   const pillClass =
     variant === "surface"
@@ -78,7 +83,7 @@ export function SegmentedTabs<T extends string>({
             }}
             type="button"
             onClick={() => onChange(item.value)}
-            className={`relative z-10 inline-flex h-8 items-center gap-2 whitespace-nowrap rounded-lg px-3.5 text-sm font-medium transition-colors duration-150 ${
+            className={`relative z-10 inline-flex ${btnHeightCls} items-center gap-2 whitespace-nowrap rounded-lg px-3.5 text-sm font-medium transition-colors duration-150 ${
               active
                 ? variant === "surface"
                   ? "text-white"

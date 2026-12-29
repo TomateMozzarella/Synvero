@@ -2,6 +2,13 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.13] - 2026-12-29
+
+### Polished & Unified
+- **Unified `h-10` (40px) Control Scale Across the App:** Aligned Sidebar nav tabs, Sidebar Daemon indicator, the 3 bottom quick-action buttons (`DE/EN`, Theme, `?` with `flex-1` & `gap-1.5`), all Settings inputs/buttons, and Job Wizard footer buttons to `h-10 rounded-xl`, with `h-11` (`size="lg"`) for main Settings tabs, `h-8 w-8` for modal close buttons, and `h-9` for wizard stepper pills.
+- **Single-Card Export & Import Settings:** Consolidated Backup & Import into one clean full-width card matching Haven — grouped toggle rows (*Include sync jobs*, *Include app settings & notifications*), a single optional passphrase input for encrypted export/import, and side-by-side `h-10` *Export settings* / *Import settings* buttons.
+- **Cleaner Startup & Background Daemon Card:** Trimmed redundant helper text and removed the duplicate autostart info box so *General* feels calm and scannable.
+
 ## [0.9.12] - 2026-12-28
 
 ### Improved & Polished

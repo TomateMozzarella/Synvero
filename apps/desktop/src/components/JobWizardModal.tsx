@@ -1351,7 +1351,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
           <button
             type="button"
             onClick={step === 0 ? onClose : () => setStep(step - 1)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/75 px-4 py-2 text-sm font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-100 dark:border-white/[0.12] dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.08]"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/75 px-4 text-sm font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-100 dark:border-white/[0.12] dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.08]"
           >
             {step > 0 && <ChevronLeft className="h-4 w-4" />}
             {step === 0 ? t.cancel : t.back}
@@ -1361,7 +1361,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
               type="button"
               disabled={!canAdvance}
               onClick={() => setStep(step + 1)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-5 py-2 text-sm font-medium text-white transition hover:bg-sky-500 disabled:opacity-40"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-sky-600 px-5 text-sm font-medium text-white transition hover:bg-sky-500 disabled:opacity-40"
             >
               {t.next}
               <ChevronRight className="h-4 w-4" />
@@ -1371,7 +1371,7 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
               type="button"
               disabled={saving}
               onClick={handleSave}
-              className="rounded-xl bg-sky-600 px-5 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+              className="inline-flex h-10 items-center rounded-xl bg-sky-600 px-5 text-sm font-medium text-white transition hover:bg-sky-500 disabled:opacity-50"
             >
               {t.saveJob}
             </button>

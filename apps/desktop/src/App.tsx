@@ -560,7 +560,7 @@ export default function App() {
               }}
               type="button"
               onClick={() => setTab(key)}
-              className={`relative z-10 flex w-full items-center justify-between whitespace-nowrap rounded-xl px-3 py-2.5 text-sm font-medium transition-colors duration-150 ${
+              className={`relative z-10 flex h-10 w-full items-center justify-between whitespace-nowrap rounded-xl px-3.5 text-sm font-medium transition-colors duration-150 ${
                 tab === key
                   ? "text-white"
                   : "text-slate-600 hover:bg-slate-900/5 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/[0.06] dark:hover:text-white"
@@ -586,12 +586,12 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="space-y-2.5 border-t border-slate-200/80 pt-3.5 dark:border-white/[0.08]">
+        <div className="space-y-2 border-t border-slate-200/80 pt-3.5 dark:border-white/[0.08]">
           <button
             type="button"
             onClick={() => setTab("settings")}
             title={appInfo ? `Synvero v${appInfo.version}` : "Synvero Daemon"}
-            className="flex w-full items-center justify-between rounded-xl border border-slate-200/90 bg-white/75 px-3.5 py-2 text-xs transition hover:border-sky-400/60 hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.04] dark:hover:bg-white/[0.08]"
+            className="flex h-10 w-full items-center justify-between rounded-xl border border-slate-200/90 bg-white/75 px-3.5 text-xs transition hover:border-sky-400/60 hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.04] dark:hover:bg-white/[0.08]"
           >
             <span className="flex items-center gap-2 font-medium text-slate-800 dark:text-slate-100">
               <span
@@ -612,7 +612,7 @@ export default function App() {
             </span>
           </button>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="flex gap-1.5">
             <button
               type="button"
               onClick={() =>
@@ -622,7 +622,7 @@ export default function App() {
                 })
               }
               title={t.language}
-              className="flex h-9 items-center justify-center rounded-xl border border-slate-200/90 bg-white/75 text-xs font-semibold text-slate-700 transition hover:border-sky-400/60 hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.08]"
+              className="flex h-10 flex-1 items-center justify-center rounded-xl border border-slate-200/90 bg-white/75 text-xs font-semibold text-slate-700 transition hover:border-sky-400/60 hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.08]"
             >
               {prefs.language.toUpperCase()}
             </button>
@@ -679,7 +679,7 @@ export default function App() {
                     ? t.themeDark
                     : t.themeSystem
               }`}
-              className="flex h-9 items-center justify-center rounded-xl border border-slate-200/90 bg-white/75 text-slate-600 transition hover:border-sky-400/60 hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300 dark:hover:bg-white/[0.08]"
+              className="flex h-10 flex-1 items-center justify-center rounded-xl border border-slate-200/90 bg-white/75 text-slate-600 transition hover:border-sky-400/60 hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300 dark:hover:bg-white/[0.08]"
             >
               {prefs.theme === "light" ? (
                 <Sun className="h-4 w-4" />
@@ -693,7 +693,7 @@ export default function App() {
               type="button"
               onClick={() => setHelpOpen(true)}
               title={t.navHelp}
-              className="flex h-9 items-center justify-center rounded-xl border border-slate-200/90 bg-white/75 text-slate-600 transition hover:border-sky-400/60 hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300 dark:hover:bg-white/[0.08]"
+              className="flex h-10 flex-1 items-center justify-center rounded-xl border border-slate-200/90 bg-white/75 text-slate-600 transition hover:border-sky-400/60 hover:bg-white dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300 dark:hover:bg-white/[0.08]"
             >
               <HelpCircle className="h-4 w-4" />
             </button>
@@ -785,7 +785,7 @@ export default function App() {
 
         {tab === "overview" && (
           <div className="space-y-5">
-            <div className="flex min-h-10 flex-wrap items-center justify-between gap-3">
+            <div className="flex min-h-11 flex-wrap items-center justify-between gap-3">
               <h1 className="text-2xl font-semibold tracking-tight">{t.navOverview}</h1>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1019,7 +1019,7 @@ export default function App() {
 
         {tab === "conflicts" && (
           <div className="space-y-5">
-            <div className="flex min-h-10 items-center justify-between gap-3">
+            <div className="flex min-h-11 items-center justify-between gap-3">
               <h1 className="text-2xl font-semibold tracking-tight">{t.conflictsTitle}</h1>
             </div>
             {conflicts.length === 0 ? (
@@ -1106,7 +1106,7 @@ export default function App() {
 
         {tab === "activity" && (
           <div className="space-y-5">
-            <div className="flex min-h-10 flex-wrap items-center justify-between gap-3">
+            <div className="flex min-h-11 flex-wrap items-center justify-between gap-3">
               <h1 className="text-2xl font-semibold tracking-tight">{t.activityTitle}</h1>
               <div className="flex items-center gap-2">
                 <ExpandableSearch

@@ -64,14 +64,12 @@ export function SettingsView({
   const [providerTab, setProviderTab] = useState<ProviderTab>("desktop");
   const [includeJobs, setIncludeJobs] = useState(true);
   const [includeSettings, setIncludeSettings] = useState(true);
-  const [protectExport, setProtectExport] = useState(false);
-  const [exportPassword, setExportPassword] = useState("");
-  const [showExportPassword, setShowExportPassword] = useState(false);
+  const [backupPassphrase, setBackupPassphrase] = useState("");
+  const [showPassphrase, setShowPassphrase] = useState(false);
   const [pendingEncryptedImport, setPendingEncryptedImport] = useState<{
     fileName: string;
     raw: string;
   } | null>(null);
-  const [importPassword, setImportPassword] = useState("");
   const [gotifyTokenInput, setGotifyTokenInput] = useState("");
   const [smtpPassInput, setSmtpPassInput] = useState("");
   const [daemonStatus, setDaemonStatus] = useState<DaemonStatus | null>(null);
@@ -128,11 +126,7 @@ export function SettingsView({
   const handleExport = async () => {
     onBanner(null, null);
     if (!includeJobs && !includeSettings) return;
-    const pw = protectExport ? exportPassword.trim() : "";
-    if (protectExport && !pw) {
-      onBanner(null, t.backupPasswordPlaceholder);
-      return;
-    }
+    const pw = backupPassphrase.trim();
     try {
       const data = await api.exportConfigToml(resolvedExportScope, pw || undefined);
       const stamp = new Date().toISOString().slice(0, 10);
@@ -144,7 +138,6 @@ export function SettingsView({
       a.click();
       URL.revokeObjectURL(url);
       if (pw) {
-        setExportPassword("");
         onBanner(t.exportEncryptedSuccess, null);
       } else {
         onBanner(t.exportSuccess, null);
@@ -161,13 +154,13 @@ export function SettingsView({
     onBanner(null, null);
     try {
       const raw = await file.text();
-      if (raw.trimStart().startsWith("SYNVERO-BACKUP-V1")) {
+      const pw = backupPassphrase.trim();
+      if (raw.trimStart().startsWith("SYNVERO-BACKUP-V1") && !pw) {
         setPendingEncryptedImport({ fileName: file.name, raw });
-        setImportPassword("");
         return;
       }
       setPendingEncryptedImport(null);
-      await api.importConfigToml(raw, resolvedExportScope);
+      await api.importConfigToml(raw, resolvedExportScope, pw || undefined);
       await onReloadAll();
       onBanner(t.importSuccess, null);
     } catch (err) {
@@ -179,9 +172,12 @@ export function SettingsView({
     if (!pendingEncryptedImport) return;
     onBanner(null, null);
     try {
-      await api.importConfigToml(pendingEncryptedImport.raw, resolvedExportScope, importPassword);
+      await api.importConfigToml(
+        pendingEncryptedImport.raw,
+        resolvedExportScope,
+        backupPassphrase.trim()
+      );
       setPendingEncryptedImport(null);
-      setImportPassword("");
       await onReloadAll();
       onBanner(t.importSuccess, null);
     } catch (err) {
@@ -220,9 +216,10 @@ export function SettingsView({
 
   return (
     <div className="flex h-full flex-col gap-5">
-      <div className="flex min-h-10 flex-wrap items-center justify-between gap-3">
+      <div className="flex min-h-11 flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">{t.settingsTitle}</h1>
         <SegmentedTabs
+          size="lg"
           value={subTab}
           onChange={setSubTab}
           items={tabs.map(([value, label, icon]) => ({ value, label, icon }))}
@@ -270,7 +267,7 @@ export function SettingsView({
             </div>
           </div>
 
-          <div className="glass-card space-y-3.5 rounded-2xl p-5">
+          <div className="glass-card space-y-4 rounded-2xl p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                 {t.autostartTitle}
@@ -310,11 +307,7 @@ export function SettingsView({
               label={t.startOnBoot}
             />
 
-            {prefs.use_background_daemon ? (
-              <p className="rounded-xl bg-slate-100/70 px-3.5 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-white/[0.04] dark:text-slate-300">
-                {t.daemonAutostartHint}
-              </p>
-            ) : (
+            {!prefs.use_background_daemon && (
               <>
                 <Toggle
                   checked={prefs.start_minimized_to_tray}
@@ -339,9 +332,9 @@ export function SettingsView({
                 type="button"
                 disabled={checkingUpdate}
                 onClick={() => void onCheckUpdate()}
-                className="glass-surface inline-flex h-8 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium hover:bg-white/90 disabled:opacity-40 dark:hover:bg-white/[0.1]"
+                className="glass-surface inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-sm font-medium hover:bg-white/90 disabled:opacity-40 dark:hover:bg-white/[0.1]"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+                <RefreshCw className={`h-4 w-4 ${checkingUpdate ? "animate-spin" : ""}`} />
                 {t.checkNow}
               </button>
             </div>
@@ -508,7 +501,7 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={() => void handleTestProvider(providerTab)}
-                className="inline-flex h-9 items-center rounded-xl bg-sky-600 px-3.5 text-xs font-medium text-white shadow-none transition duration-200 hover:bg-sky-500"
+                className="inline-flex h-10 items-center rounded-xl bg-sky-600 px-4 text-sm font-medium text-white shadow-none transition duration-200 hover:bg-sky-500"
               >
                 {t.sendTest}
               </button>
@@ -545,7 +538,7 @@ export function SettingsView({
                           ntfy: { ...prefs.ntfy, server_url: e.target.value },
                         })
                       }
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3.5 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                     />
                   </div>
                   <div>
@@ -559,7 +552,7 @@ export function SettingsView({
                         })
                       }
                       placeholder="synvero-homelab"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3.5 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                     />
                   </div>
                 </div>
@@ -587,7 +580,7 @@ export function SettingsView({
                         })
                       }
                       placeholder="https://gotify.homelab.local"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3.5 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                     />
                   </div>
                   <div>
@@ -622,7 +615,7 @@ export function SettingsView({
                       value={gotifyTokenInput}
                       onChange={(e) => setGotifyTokenInput(e.target.value)}
                       placeholder="Axxxxxxxx..."
-                      className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="flex-1 h-10 rounded-xl border border-slate-300 bg-white px-3.5 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                     />
                     <button
                       type="button"
@@ -631,7 +624,7 @@ export function SettingsView({
                           setGotifyTokenInput("")
                         )
                       }
-                      className="rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-medium text-white dark:bg-slate-100 dark:text-slate-900"
+                      className="inline-flex h-10 items-center rounded-xl bg-slate-900 px-4 text-sm font-medium text-white dark:bg-slate-100 dark:text-slate-900"
                     >
                       {t.saveSecret}
                     </button>
@@ -660,7 +653,7 @@ export function SettingsView({
                       })
                     }
                     placeholder="https://discord.com/api/webhooks/..."
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3.5 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>
                 <div>
@@ -711,7 +704,7 @@ export function SettingsView({
                         })
                       }
                       placeholder="smtp.example.com"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3.5 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                     />
                   </div>
                   <div>
@@ -725,7 +718,7 @@ export function SettingsView({
                           email: { ...prefs.email, smtp_port: Number(e.target.value) || 587 },
                         })
                       }
-                      className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3.5 text-sm dark:border-slate-700 dark:bg-slate-950"
                     />
                   </div>
                   <div>
@@ -738,7 +731,7 @@ export function SettingsView({
                           email: { ...prefs.email, from_address: e.target.value },
                         })
                       }
-                      className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3.5 text-sm dark:border-slate-700 dark:bg-slate-950"
                     />
                   </div>
                   <div>
@@ -751,7 +744,7 @@ export function SettingsView({
                           email: { ...prefs.email, to_address: e.target.value },
                         })
                       }
-                      className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3.5 text-sm dark:border-slate-700 dark:bg-slate-950"
                     />
                   </div>
                   <div>
@@ -764,7 +757,7 @@ export function SettingsView({
                           email: { ...prefs.email, username: e.target.value },
                         })
                       }
-                      className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3.5 text-sm dark:border-slate-700 dark:bg-slate-950"
                     />
                   </div>
                 </div>
@@ -782,7 +775,7 @@ export function SettingsView({
                       type="password"
                       value={smtpPassInput}
                       onChange={(e) => setSmtpPassInput(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3.5 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                     />
                   </div>
                   <button
@@ -792,7 +785,7 @@ export function SettingsView({
                         setSmtpPassInput("")
                       )
                     }
-                    className="rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-medium text-white dark:bg-slate-100 dark:text-slate-900"
+                    className="inline-flex h-10 items-center rounded-xl bg-slate-900 px-4 text-sm font-medium text-white dark:bg-slate-100 dark:text-slate-900"
                   >
                     {t.saveSecret}
                   </button>
@@ -811,143 +804,107 @@ export function SettingsView({
       )}
 
       {subTab === "backup" && (
-        <div className="grid w-full grid-cols-1 gap-4 lg:grid-cols-2">
-          <div className="glass-card flex flex-col justify-between space-y-4 rounded-2xl p-5">
-            <div className="space-y-4">
-              <div>
-                <div className="text-sm font-semibold">{t.exportCardTitle}</div>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  {t.exportCardDesc}
-                </p>
-              </div>
+        <div className="glass-card w-full space-y-5 rounded-2xl p-6">
+          <div>
+            <div className="text-base font-semibold">{t.exportCardTitle}</div>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              {t.exportCardDesc}
+            </p>
+          </div>
 
-              <div className="space-y-3 border-t border-slate-200/70 pt-3.5 dark:border-white/[0.07]">
-                <Toggle
-                  checked={includeJobs}
-                  onChange={setIncludeJobs}
-                  label={t.includeJobs}
-                />
-                <Toggle
-                  checked={includeSettings}
-                  onChange={setIncludeSettings}
-                  label={t.includeSettings}
-                />
-                <Toggle
-                  checked={protectExport}
-                  onChange={(v) => {
-                    setProtectExport(v);
-                    if (!v) setExportPassword("");
-                  }}
-                  label={t.backupPasswordToggle}
-                  description={t.backupPasswordHint}
-                />
-                {protectExport && (
-                  <div className="relative pt-1">
-                    <Lock className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 pt-0.5 text-slate-400" />
-                    <input
-                      type={showExportPassword ? "text" : "password"}
-                      value={exportPassword}
-                      onChange={(e) => setExportPassword(e.target.value)}
-                      placeholder={t.backupPasswordPlaceholder}
-                      className="h-9 w-full rounded-xl border border-slate-200/90 bg-white pr-9 pl-9 text-xs text-slate-800 outline-none transition focus:border-sky-500 dark:border-white/[0.1] dark:bg-slate-900/70 dark:text-slate-100"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowExportPassword((v) => !v)}
-                      className="absolute top-1/2 right-2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 transition-colors duration-200 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-white"
-                    >
-                      {showExportPassword ? (
-                        <EyeOff className="h-3.5 w-3.5" />
-                      ) : (
-                        <Eye className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  </div>
-                )}
-              </div>
+          <div className="divide-y divide-slate-200/70 rounded-xl border border-slate-200/80 bg-white/50 dark:divide-white/[0.07] dark:border-white/[0.08] dark:bg-white/[0.02]">
+            <div className="px-4 py-3.5">
+              <Toggle
+                checked={includeJobs}
+                onChange={setIncludeJobs}
+                label={t.includeJobs}
+              />
             </div>
-
-            <div className="pt-1">
-              <button
-                type="button"
-                disabled={!includeJobs && !includeSettings}
-                onClick={() => void handleExport()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-xs font-medium text-white shadow-none transition hover:bg-sky-500 disabled:opacity-40"
-              >
-                <Download className="h-3.5 w-3.5" />
-                {t.exportConfig}
-              </button>
+            <div className="px-4 py-3.5">
+              <Toggle
+                checked={includeSettings}
+                onChange={setIncludeSettings}
+                label={t.includeSettings}
+              />
             </div>
           </div>
 
-          <div className="glass-card flex flex-col justify-between space-y-4 rounded-2xl p-5">
-            <div className="space-y-4">
-              <div>
-                <div className="text-sm font-semibold">{t.importCardTitle}</div>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  {t.importCardDesc}
-                </p>
+          <div className="relative">
+            <input
+              type={showPassphrase ? "text" : "password"}
+              value={backupPassphrase}
+              onChange={(e) => setBackupPassphrase(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && pendingEncryptedImport && backupPassphrase.trim()) {
+                  void handleDecryptImport();
+                }
+              }}
+              placeholder={t.backupPasswordPlaceholder}
+              className="h-10 w-full rounded-xl border border-slate-200/90 bg-white/80 pr-10 pl-3.5 text-sm text-slate-800 outline-none transition focus:border-sky-500 dark:border-white/[0.1] dark:bg-slate-900/70 dark:text-slate-100"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassphrase((v) => !v)}
+              className="absolute top-1/2 right-2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 transition-colors duration-200 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-white"
+            >
+              {showPassphrase ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
+
+          {pendingEncryptedImport && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-300/60 bg-sky-50/70 px-4 py-3 text-xs dark:border-sky-500/30 dark:bg-sky-950/30">
+              <div className="flex min-w-0 items-center gap-2 text-sky-900 dark:text-sky-200">
+                <Lock className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
+                <span className="truncate font-medium">
+                  {pendingEncryptedImport.fileName}: {t.backupPasswordRequired}
+                </span>
               </div>
-
-              {pendingEncryptedImport && (
-                <div className="space-y-3 rounded-xl border border-sky-300/60 bg-sky-50/70 p-4 text-xs dark:border-sky-500/30 dark:bg-sky-950/30">
-                  <div className="flex items-center gap-2 font-medium text-sky-900 dark:text-sky-200">
-                    <Lock className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-                    <span className="truncate">{pendingEncryptedImport.fileName}</span>
-                  </div>
-                  <p className="text-slate-600 dark:text-slate-300">{t.backupPasswordRequired}</p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="password"
-                      value={importPassword}
-                      onChange={(e) => setImportPassword(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && importPassword) void handleDecryptImport();
-                      }}
-                      placeholder={t.backupPasswordPlaceholder}
-                      className="h-9 min-w-0 flex-1 rounded-xl border border-slate-200/90 bg-white px-3 text-xs text-slate-800 outline-none transition focus:border-sky-500 dark:border-white/[0.1] dark:bg-slate-900/70 dark:text-slate-100"
-                    />
-                    <button
-                      type="button"
-                      disabled={!importPassword}
-                      onClick={() => void handleDecryptImport()}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 text-xs font-medium text-white transition hover:bg-sky-500 disabled:opacity-40"
-                    >
-                      <Upload className="h-3.5 w-3.5" />
-                      {t.backupDecryptImport}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPendingEncryptedImport(null);
-                        setImportPassword("");
-                      }}
-                      className="h-9 rounded-xl px-3 text-xs font-medium text-slate-500 transition hover:bg-slate-200/60 dark:text-slate-400 dark:hover:bg-white/10"
-                    >
-                      {t.cancel}
-                    </button>
-                  </div>
-                </div>
-              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!backupPassphrase.trim()}
+                  onClick={() => void handleDecryptImport()}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-sm font-medium text-white transition hover:bg-sky-500 disabled:opacity-40"
+                >
+                  <Upload className="h-4 w-4" />
+                  {t.backupDecryptImport}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingEncryptedImport(null)}
+                  className="inline-flex h-10 items-center rounded-xl px-3.5 text-sm font-medium text-slate-500 transition hover:bg-slate-200/60 dark:text-slate-400 dark:hover:bg-white/10"
+                >
+                  {t.cancel}
+                </button>
+              </div>
             </div>
+          )}
 
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="glass-surface inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                {t.importConfig}
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".synvero,.toml,text/plain"
-                className="hidden"
-                onChange={(e) => void handleImport(e)}
-              />
-            </div>
+          <div className="flex flex-wrap items-center gap-2.5 border-t border-slate-200/70 pt-4 dark:border-white/[0.07]">
+            <button
+              type="button"
+              disabled={!includeJobs && !includeSettings}
+              onClick={() => void handleExport()}
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-sky-600 px-4 text-sm font-medium text-white shadow-none transition hover:bg-sky-500 disabled:opacity-40"
+            >
+              <Download className="h-4 w-4" />
+              {t.exportConfig}
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="glass-surface inline-flex h-10 items-center gap-2 rounded-xl px-4 text-sm font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
+            >
+              <Upload className="h-4 w-4" />
+              {t.importConfig}
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".synvero,.toml,text/plain"
+              className="hidden"
+              onChange={(e) => void handleImport(e)}
+            />
           </div>
         </div>
       )}
@@ -972,17 +929,17 @@ export function SettingsView({
                 <button
                   type="button"
                   onClick={() => void api.openInExplorer(appInfo.logs_dir)}
-                  className="glass-surface inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
+                  className="glass-surface inline-flex h-10 items-center gap-2 rounded-xl px-4 text-sm font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
                 >
-                  <FolderOpen className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                  <FolderOpen className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                   {t.openLogsFolder}
                 </button>
                 <button
                   type="button"
                   onClick={handleExportDiagnostics}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 text-xs font-medium text-white transition hover:bg-sky-500"
+                  className="inline-flex h-10 items-center gap-2 rounded-xl bg-sky-600 px-4 text-sm font-medium text-white transition hover:bg-sky-500"
                 >
-                  <FileJson className="h-3.5 w-3.5" />
+                  <FileJson className="h-4 w-4" />
                   {t.exportDiagnostics}
                 </button>
               </div>
@@ -1006,9 +963,9 @@ export function SettingsView({
                 <button
                   type="button"
                   onClick={() => void onReloadAll()}
-                  className="glass-surface inline-flex h-8 items-center gap-1.5 rounded-xl px-3 text-xs font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
+                  className="glass-surface inline-flex h-10 items-center gap-2 rounded-xl px-4 text-sm font-medium hover:bg-white/90 dark:hover:bg-white/[0.1]"
                 >
-                  <RefreshCw className="h-3.5 w-3.5" />
+                  <RefreshCw className="h-4 w-4" />
                   {t.refresh}
                 </button>
               </div>

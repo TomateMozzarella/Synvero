@@ -15,7 +15,7 @@ export function StatisticsView({ language, stats }: Props) {
   if (!stats || stats.total_runs === 0) {
     return (
       <div className="space-y-5">
-        <div className="flex min-h-10 items-center justify-between gap-3">
+        <div className="flex min-h-11 items-center justify-between gap-3">
           <h1 className="text-2xl font-semibold tracking-tight">{t.statsTitle}</h1>
         </div>
         <div className="glass-card flex flex-col items-center justify-center rounded-2xl p-12 text-center text-sm text-slate-500 dark:text-slate-400">
@@ -35,7 +35,7 @@ export function StatisticsView({ language, stats }: Props) {
 
   return (
     <div className="space-y-5">
-      <div className="flex min-h-10 items-center justify-between gap-3">
+      <div className="flex min-h-11 items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">{t.statsTitle}</h1>
       </div>
 
