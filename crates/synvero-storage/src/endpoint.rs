@@ -30,6 +30,8 @@ pub struct EndpointCapabilities {
     pub supports_recycle_bin: bool,
     pub supports_versioning: bool,
     pub supports_rename: bool,
+    pub supports_content_hash: bool,
+    pub supports_set_mtime: bool,
 }
 
 impl Default for EndpointCapabilities {
@@ -38,6 +40,8 @@ impl Default for EndpointCapabilities {
             supports_recycle_bin: true,
             supports_versioning: true,
             supports_rename: true,
+            supports_content_hash: true,
+            supports_set_mtime: true,
         }
     }
 }
@@ -75,6 +79,11 @@ pub trait Endpoint: Send + Sync {
 
     /// Checks reachability and optional target marker identity.
     fn probe(&self, expected_marker_id: Option<&str>, require_marker: bool) -> ProbeStatus;
+
+    /// Reads the existing `.synvero-target` identity marker if present (P1-09).
+    fn read_existing_marker(&self) -> Result<Option<TargetMarker>, StorageError> {
+        Ok(None)
+    }
 
     /// Writes or updates the `.synvero-target` identity marker in the endpoint root.
     fn init_marker(&self, marker_id: &str) -> Result<TargetMarker, StorageError>;
@@ -139,6 +148,17 @@ pub trait Endpoint: Send + Sync {
         relative_path: &str,
         policy: &DeletionPolicy,
     ) -> Result<(), StorageError>;
+
+    /// Like `archive_before_overwrite`, also returning the relative path of the archived version
+    /// copy when versioning is active so run manifests can record exact Undo targets (P1-08).
+    fn archive_before_overwrite_returning_path(
+        &self,
+        relative_path: &str,
+        policy: &DeletionPolicy,
+    ) -> Result<Option<String>, StorageError> {
+        self.archive_before_overwrite(relative_path, policy)?;
+        Ok(None)
+    }
 
     /// Deletes a file at `relative_path` permanently.
     fn delete_file(&self, relative_path: &str) -> Result<(), StorageError>;

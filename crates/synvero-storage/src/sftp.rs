@@ -113,7 +113,13 @@ impl Endpoint for SftpEndpoint {
             supports_recycle_bin: false,
             supports_versioning: false,
             supports_rename: true,
+            supports_content_hash: false,
+            supports_set_mtime: true,
         }
+    }
+
+    fn read_existing_marker(&self) -> Result<Option<TargetMarker>, StorageError> {
+        self.read_marker()
     }
 
     fn probe(&self, expected_marker_id: Option<&str>, require_marker: bool) -> ProbeStatus {
@@ -186,8 +192,13 @@ impl Endpoint for SftpEndpoint {
     fn scan(
         &self,
         filter: &PathFilter,
-        _compute_hash: bool,
+        compute_hash: bool,
     ) -> Result<BTreeMap<String, FileEntry>, StorageError> {
+        if compute_hash {
+            return Err(StorageError::Unsupported(
+                "SFTP endpoint does not support server-side BLAKE3 content hashing; use Size & Time comparison or a local/SMB/WebDAV endpoint.".into(),
+            ));
+        }
         // List files as: "<size>\t<mtime_secs>\t<relative_path>"
         let script = format!(
             "cd {} && find . -type f -printf '%s\\t%T@\\t%P\\n'",
@@ -243,6 +254,16 @@ impl Endpoint for SftpEndpoint {
 
     fn open_read(&self, relative_path: &str) -> Result<(Box<dyn Read + Send>, i64), StorageError> {
         let full = self.remote_path(relative_path)?;
+        // P1-12: Query actual remote mtime instead of fabricating Utc::now().
+        let mtime_ms = self
+            .ssh_cmd()
+            .arg(format!("stat -c '%Y' -- {}", shell_quote(&full)))
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<i64>().ok())
+            .map(|s| s * 1000)
+            .unwrap_or_else(|| Utc::now().timestamp_millis());
         let out = self
             .ssh_cmd()
             .arg(format!("cat -- {}", shell_quote(&full)))
@@ -254,7 +275,7 @@ impl Endpoint for SftpEndpoint {
         if !out.status.success() {
             return Err(StorageError::NotFound(full));
         }
-        Ok((Box::new(Cursor::new(out.stdout)), Utc::now().timestamp_millis()))
+        Ok((Box::new(Cursor::new(out.stdout)), mtime_ms))
     }
 
     fn write_atomic(
@@ -265,20 +286,20 @@ impl Endpoint for SftpEndpoint {
     ) -> Result<u64, StorageError> {
         let full = self.remote_path(relative_path)?;
         let parent = full.rsplit_once('/').map(|(p, _)| p).unwrap_or("/");
-        let tmp = format!("{full}.synvero.tmp");
-        let mtime_secs = modified_ms / 1000;
-        let remote_cmd = format!(
-            "mkdir -p {} && cat > {} && touch -d @{} {} && mv -f {} {}",
+        // P1-11: Unique sibling staging filename + two-phase upload/publish so a local read error
+        // can NEVER cause the remote shell to move a partial file onto the live destination.
+        let tmp = format!(
+            "{parent}/.synvero.tmp.{}",
+            uuid::Uuid::new_v4()
+        );
+        let stage_cmd = format!(
+            "mkdir -p {} && cat > {}",
             shell_quote(parent),
             shell_quote(&tmp),
-            mtime_secs,
-            shell_quote(&tmp),
-            shell_quote(&tmp),
-            shell_quote(&full)
         );
         let mut child = self
             .ssh_cmd()
-            .arg(remote_cmd)
+            .arg(stage_cmd)
             .stdin(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -287,25 +308,72 @@ impl Endpoint for SftpEndpoint {
                 source,
             })?;
 
-        let mut written = 0u64;
-        if let Some(mut stdin) = child.stdin.take() {
-            written = io::copy(reader, &mut stdin).map_err(|source| StorageError::Io {
-                path: full.clone(),
-                source,
-            })?;
-            stdin.flush().map_err(|source| StorageError::Io {
-                path: full.clone(),
-                source,
-            })?;
-        }
+        let copy_res = (|| -> io::Result<u64> {
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| io::Error::other("ssh child stdin unavailable"))?;
+            let written = io::copy(reader, &mut stdin)?;
+            stdin.flush()?;
+            drop(stdin);
+            Ok(written)
+        })();
+
+        let written = match copy_res {
+            Ok(n) => n,
+            Err(source) => {
+                // Always kill & reap child, then clean up partial remote staging file.
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = self
+                    .ssh_cmd()
+                    .arg(format!("rm -f -- {}", shell_quote(&tmp)))
+                    .output();
+                return Err(StorageError::Io { path: full, source });
+            }
+        };
+
         let out = child.wait_with_output().map_err(|source| StorageError::Io {
             path: full.clone(),
             source,
         })?;
         if !out.status.success() {
+            let _ = self
+                .ssh_cmd()
+                .arg(format!("rm -f -- {}", shell_quote(&tmp)))
+                .output();
             return Err(StorageError::Io {
                 path: full,
                 source: io::Error::other(String::from_utf8_lossy(&out.stderr).to_string()),
+            });
+        }
+
+        // Phase 2: Verify staged size matches written bytes, apply mtime, then atomically publish.
+        let mtime_secs = modified_ms / 1000;
+        let publish_cmd = format!(
+            "sz=$(wc -c < {tmp}) && [ \"$sz\" -eq {written} ] && touch -d @{mtime_secs} {tmp} && mv -f {tmp} {dst}",
+            tmp = shell_quote(&tmp),
+            dst = shell_quote(&full),
+        );
+        let pub_out = self
+            .ssh_cmd()
+            .arg(publish_cmd)
+            .output()
+            .map_err(|source| StorageError::Io {
+                path: full.clone(),
+                source,
+            })?;
+        if !pub_out.status.success() {
+            let _ = self
+                .ssh_cmd()
+                .arg(format!("rm -f -- {}", shell_quote(&tmp)))
+                .output();
+            return Err(StorageError::Io {
+                path: full,
+                source: io::Error::other(format!(
+                    "SFTP staged publish/size check failed: {}",
+                    String::from_utf8_lossy(&pub_out.stderr).trim()
+                )),
             });
         }
         Ok(written)

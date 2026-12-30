@@ -596,6 +596,7 @@ pub fn execute_with_endpoints_verified(
             let limiter_clone = limiter.clone();
             let cancel_clone = cancel_flag.clone();
             let progress_clone = on_progress.clone();
+            let run_id_ref = &run_id;
             scope.spawn(move || loop {
                 if cancel_clone
                     .as_ref()
@@ -611,6 +612,7 @@ pub fn execute_with_endpoints_verified(
                     break;
                 };
                 execute_single_item(
+                    run_id_ref,
                     job,
                     item,
                     source_ep,
@@ -743,8 +745,45 @@ pub fn execute_with_endpoints_verified(
     })
 }
 
+fn verify_live_unchanged(
+    ep: &dyn Endpoint,
+    relative_path: &str,
+    expected_size: Option<u64>,
+    expected_modified_ms: Option<i64>,
+    tolerance_secs: u32,
+) -> Result<(), StorageError> {
+    let Some((live_sz, live_ms)) = ep.stat_file(relative_path)? else {
+        return Ok(());
+    };
+    let tol_ms = i64::from(tolerance_secs).max(2) * 1000;
+    if let Some(exp_sz) = expected_size {
+        if live_sz != exp_sz {
+            return Err(StorageError::Io {
+                path: relative_path.to_string(),
+                source: std::io::Error::other(format!(
+                    "File '{relative_path}' changed after scan (size {exp_sz} -> {live_sz}); aborting destructive action to protect newer edit"
+                )),
+            });
+        }
+    }
+    if let Some(exp_ms) = expected_modified_ms {
+        if (live_ms - exp_ms).abs() > tol_ms {
+            return Err(StorageError::Io {
+                path: relative_path.to_string(),
+                source: std::io::Error::other(format!(
+                    "File '{relative_path}' modified after scan; aborting destructive action to protect newer edit"
+                )),
+            });
+        }
+    }
+    Ok(())
+}
+
+type TransferOutcome = (u64, u64, i64, Option<String>, Option<String>);
+
 #[allow(clippy::too_many_arguments)]
 fn execute_single_item(
+    run_id: &str,
     job: &JobConfig,
     item: &PlanItem,
     source_ep: &dyn Endpoint,
@@ -758,22 +797,38 @@ fn execute_single_item(
     match item.action {
         ActionKind::CopyToTarget | ActionKind::UpdateTarget => {
             let is_update = item.action == ActionKind::UpdateTarget;
-            let op = || -> Result<(u64, u64, i64, Option<String>), StorageError> {
-                if is_update {
-                    target_ep.archive_before_overwrite(&item.relative_path, &job.deletion_policy)?;
-                }
-                transfer_file_with_options(
+            let op = || -> Result<TransferOutcome, StorageError> {
+                let archived_rel = if is_update {
+                    target_ep
+                        .archive_before_overwrite_returning_path(&item.relative_path, &job.deletion_policy)?
+                } else {
+                    None
+                };
+                let (bytes_written, file_size, modified_ms, hash) = transfer_file_with_options(
                     source_ep,
                     target_ep,
                     &item.relative_path,
                     is_update,
+                    item.source_size,
                     job,
                     limiter.cloned(),
                     cancel_flag.cloned(),
-                )
+                )?;
+                Ok((bytes_written, file_size, modified_ms, hash, archived_rel))
             };
             match run_with_retry(&job.transfer, cancel_flag, op) {
-                Ok((bytes_written, file_size, modified_ms, hash)) => {
+                Ok((bytes_written, file_size, modified_ms, hash, archived_rel)) => {
+                    let _ = db.insert_run_manifest_entry(&synvero_state::RunManifestEntry {
+                        run_id: run_id.to_string(),
+                        job_id: job.id.clone(),
+                        side: "target".to_string(),
+                        action: if is_update { "update_target" } else { "copy_to_target" }.to_string(),
+                        relative_path: item.relative_path.clone(),
+                        rename_from: None,
+                        archive_path: archived_rel,
+                        new_size: Some(file_size),
+                        new_modified_ms: Some(modified_ms),
+                    });
                     if let Err(err) = db.upsert_baseline_entry(
                         &job.id,
                         &BaselineEntry {
@@ -807,9 +862,35 @@ fn execute_single_item(
             }
         }
         ActionKind::DeleteFromTarget => {
-            let op = || target_ep.delete_with_policy(&item.relative_path, &job.deletion_policy);
+            let op = || -> Result<Option<String>, StorageError> {
+                // P1-22: Verify target file was not modified after scan before deleting.
+                verify_live_unchanged(
+                    target_ep,
+                    &item.relative_path,
+                    item.target_size,
+                    item.target_modified_ms,
+                    job.timestamp_tolerance_secs,
+                )?;
+                let archived_rel = target_ep
+                    .archive_before_overwrite_returning_path(&item.relative_path, &job.deletion_policy)?;
+                if !matches!(job.deletion_policy, DeletionPolicy::RecycleBin) {
+                    target_ep.delete_file(&item.relative_path)?;
+                }
+                Ok(archived_rel)
+            };
             match run_with_retry(&job.transfer, cancel_flag, op) {
-                Ok(()) => {
+                Ok(archived_rel) => {
+                    let _ = db.insert_run_manifest_entry(&synvero_state::RunManifestEntry {
+                        run_id: run_id.to_string(),
+                        job_id: job.id.clone(),
+                        side: "target".to_string(),
+                        action: "delete_from_target".to_string(),
+                        relative_path: item.relative_path.clone(),
+                        rename_from: None,
+                        archive_path: archived_rel,
+                        new_size: None,
+                        new_modified_ms: None,
+                    });
                     if let Err(err) = db.delete_baseline_entry(&job.id, &item.relative_path) {
                         counters.lock().unwrap().errors.push(RunErrorItem {
                             relative_path: item.relative_path.clone(),
@@ -829,22 +910,38 @@ fn execute_single_item(
         }
         ActionKind::CopyToSource | ActionKind::UpdateSource => {
             let is_update = item.action == ActionKind::UpdateSource;
-            let op = || -> Result<(u64, u64, i64, Option<String>), StorageError> {
-                if is_update {
-                    source_ep.archive_before_overwrite(&item.relative_path, &job.deletion_policy)?;
-                }
-                transfer_file_with_options(
+            let op = || -> Result<TransferOutcome, StorageError> {
+                let archived_rel = if is_update {
+                    source_ep
+                        .archive_before_overwrite_returning_path(&item.relative_path, &job.deletion_policy)?
+                } else {
+                    None
+                };
+                let (bytes_written, file_size, modified_ms, hash) = transfer_file_with_options(
                     target_ep,
                     source_ep,
                     &item.relative_path,
                     is_update,
+                    item.target_size,
                     job,
                     limiter.cloned(),
                     cancel_flag.cloned(),
-                )
+                )?;
+                Ok((bytes_written, file_size, modified_ms, hash, archived_rel))
             };
             match run_with_retry(&job.transfer, cancel_flag, op) {
-                Ok((bytes_written, file_size, modified_ms, hash)) => {
+                Ok((bytes_written, file_size, modified_ms, hash, archived_rel)) => {
+                    let _ = db.insert_run_manifest_entry(&synvero_state::RunManifestEntry {
+                        run_id: run_id.to_string(),
+                        job_id: job.id.clone(),
+                        side: "source".to_string(),
+                        action: if is_update { "update_source" } else { "copy_to_source" }.to_string(),
+                        relative_path: item.relative_path.clone(),
+                        rename_from: None,
+                        archive_path: archived_rel,
+                        new_size: Some(file_size),
+                        new_modified_ms: Some(modified_ms),
+                    });
                     if let Err(err) = db.upsert_baseline_entry(
                         &job.id,
                         &BaselineEntry {
@@ -882,6 +979,17 @@ fn execute_single_item(
                 let op = || target_ep.rename_file(from, &item.relative_path);
                 match run_with_retry(&job.transfer, cancel_flag, op) {
                     Ok(()) => {
+                        let _ = db.insert_run_manifest_entry(&synvero_state::RunManifestEntry {
+                            run_id: run_id.to_string(),
+                            job_id: job.id.clone(),
+                            side: "target".to_string(),
+                            action: "rename_on_target".to_string(),
+                            relative_path: item.relative_path.clone(),
+                            rename_from: Some(from.clone()),
+                            archive_path: None,
+                            new_size: item.source_size,
+                            new_modified_ms: item.source_modified_ms,
+                        });
                         let hash = compute_endpoint_blake3(source_ep, &item.relative_path);
                         if let Err(err) = db.delete_baseline_entry(&job.id, from) {
                             counters.lock().unwrap().errors.push(RunErrorItem {
@@ -918,9 +1026,35 @@ fn execute_single_item(
             }
         }
         ActionKind::DeleteFromSource => {
-            let op = || source_ep.delete_with_policy(&item.relative_path, &job.deletion_policy);
+            let op = || -> Result<Option<String>, StorageError> {
+                // P1-22: Verify source file was not modified after scan before deleting.
+                verify_live_unchanged(
+                    source_ep,
+                    &item.relative_path,
+                    item.source_size,
+                    item.source_modified_ms,
+                    job.timestamp_tolerance_secs,
+                )?;
+                let archived_rel = source_ep
+                    .archive_before_overwrite_returning_path(&item.relative_path, &job.deletion_policy)?;
+                if !matches!(job.deletion_policy, DeletionPolicy::RecycleBin) {
+                    source_ep.delete_file(&item.relative_path)?;
+                }
+                Ok(archived_rel)
+            };
             match run_with_retry(&job.transfer, cancel_flag, op) {
-                Ok(()) => {
+                Ok(archived_rel) => {
+                    let _ = db.insert_run_manifest_entry(&synvero_state::RunManifestEntry {
+                        run_id: run_id.to_string(),
+                        job_id: job.id.clone(),
+                        side: "source".to_string(),
+                        action: "delete_from_source".to_string(),
+                        relative_path: item.relative_path.clone(),
+                        rename_from: None,
+                        archive_path: archived_rel,
+                        new_size: None,
+                        new_modified_ms: None,
+                    });
                     if let Err(err) = db.delete_baseline_entry(&job.id, &item.relative_path) {
                         counters.lock().unwrap().errors.push(RunErrorItem {
                             relative_path: item.relative_path.clone(),
@@ -1152,11 +1286,13 @@ pub(crate) fn copy_between(
 /// 3. `preserve_permissions`: propagates POSIX mode bits (Unix) or read-only flags (Windows).
 ///
 /// Returns `(bytes_written_on_wire, final_file_size, modified_ms, optional_blake3_hash)`.
+#[allow(clippy::too_many_arguments)]
 fn transfer_file_with_options(
     from: &dyn Endpoint,
     to: &dyn Endpoint,
     relative_path: &str,
     is_update: bool,
+    expected_size: Option<u64>,
     job: &JobConfig,
     limiter: Option<Arc<BandwidthLimiter>>,
     cancel_flag: Option<Arc<AtomicBool>>,
@@ -1196,8 +1332,8 @@ fn transfer_file_with_options(
                                 "Block-level delta sync applied"
                             );
                             if job.preserve_permissions {
-                                if let Ok(Some(mode)) = from.read_permissions(relative_path) {
-                                    let _ = to.write_permissions(relative_path, mode);
+                                if let Some(mode) = from.read_permissions(relative_path)? {
+                                    to.write_permissions(relative_path, mode)?;
                                 }
                             }
                             let modified_ms = src_meta
@@ -1234,9 +1370,41 @@ fn transfer_file_with_options(
         limiter,
         cancel_flag,
     )?;
+
+    // P1-22: Detect source file truncation or mutation during transfer so a torn copy
+    // is never silently recorded as a valid baseline.
+    if let Some(exp_sz) = expected_size {
+        if bytes != exp_sz {
+            return Err(StorageError::Io {
+                path: relative_path.to_string(),
+                source: std::io::Error::new(
+                    ErrorKind::Interrupted,
+                    format!(
+                        "Source file '{relative_path}' changed size during transfer (expected {exp_sz} bytes, read {bytes} bytes)"
+                    ),
+                ),
+            });
+        }
+    }
+    if let Ok(Some((post_sz, post_ms))) = from.stat_file(relative_path) {
+        let tol_ms = i64::from(job.timestamp_tolerance_secs).max(2) * 1000;
+        if post_sz != bytes || (post_ms - modified_ms).abs() > tol_ms {
+            return Err(StorageError::Io {
+                path: relative_path.to_string(),
+                source: std::io::Error::new(
+                    ErrorKind::Interrupted,
+                    format!(
+                        "Source file '{relative_path}' was modified while copying (post-copy check failed)"
+                    ),
+                ),
+            });
+        }
+    }
+
+    // P2-03: Surface permission preservation failures instead of silently discarding them.
     if job.preserve_permissions {
-        if let Ok(Some(mode)) = from.read_permissions(relative_path) {
-            let _ = to.write_permissions(relative_path, mode);
+        if let Some(mode) = from.read_permissions(relative_path)? {
+            to.write_permissions(relative_path, mode)?;
         }
     }
     Ok((bytes, bytes, modified_ms, Some(hash_hex)))
@@ -1497,6 +1665,7 @@ mod tests {
                 supports_recycle_bin: false,
                 supports_versioning: false,
                 supports_rename: true,
+                ..Default::default()
             }
         }
         fn probe(&self, expected_marker_id: Option<&str>, require_marker: bool) -> ProbeStatus {

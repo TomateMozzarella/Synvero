@@ -204,7 +204,13 @@ impl Endpoint for WebDavEndpoint {
             supports_recycle_bin: false,
             supports_versioning: false,
             supports_rename: true,
+            supports_content_hash: true,
+            supports_set_mtime: false,
         }
+    }
+
+    fn read_existing_marker(&self) -> Result<Option<TargetMarker>, StorageError> {
+        self.read_marker()
     }
 
     fn probe(&self, expected_marker_id: Option<&str>, require_marker: bool) -> ProbeStatus {
@@ -279,11 +285,8 @@ impl Endpoint for WebDavEndpoint {
             .and_then(|v| DateTime::parse_from_rfc2822(v).ok())
             .map(|dt| dt.timestamp_millis())
             .unwrap_or_else(|| Utc::now().timestamp_millis());
-        let mut bytes = Vec::new();
-        resp.into_reader()
-            .read_to_end(&mut bytes)
-            .map_err(|source| StorageError::Io { path: url, source })?;
-        Ok((Box::new(Cursor::new(bytes)), modified_ms))
+        // P1-13: Stream response directly instead of buffering the entire file in RAM.
+        Ok((resp.into_reader(), modified_ms))
     }
 
     fn write_atomic(
@@ -294,20 +297,57 @@ impl Endpoint for WebDavEndpoint {
     ) -> Result<u64, StorageError> {
         self.ensure_parent_dirs(relative_path)?;
         let url = self.url_for(relative_path)?;
-        let mut buf = Vec::new();
-        let written = reader
-            .read_to_end(&mut buf)
-            .map_err(|source| StorageError::Io {
-                path: url.clone(),
-                source,
-            })? as u64;
-        self.req("PUT", &url)
+
+        // P1-13: Stream upload into a unique sibling temp resource with bounded memory,
+        // then atomically publish via WebDAV MOVE (Overwrite: T).
+        let temp_rel = match relative_path.rsplit_once('/') {
+            Some((dir, _)) => format!("{dir}/.synvero.tmp.{}", uuid::Uuid::new_v4()),
+            None => format!(".synvero.tmp.{}", uuid::Uuid::new_v4()),
+        };
+        let temp_url = self.url_for(&temp_rel)?;
+
+        struct CountingReader<'a> {
+            inner: &'a mut dyn Read,
+            bytes: u64,
+        }
+        impl Read for CountingReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                self.bytes += n as u64;
+                Ok(n)
+            }
+        }
+
+        let mut counting = CountingReader {
+            inner: reader,
+            bytes: 0,
+        };
+        let put_res = self
+            .req("PUT", &temp_url)
             .set("Content-Type", "application/octet-stream")
-            .send_bytes(&buf)
-            .map_err(|e| StorageError::Io {
+            .send(&mut counting);
+        let written = counting.bytes;
+
+        if let Err(e) = put_res {
+            let _ = self.req("DELETE", &temp_url).call();
+            return Err(StorageError::Io {
                 path: url,
                 source: io::Error::other(e.to_string()),
-            })?;
+            });
+        }
+
+        let move_res = self
+            .req("MOVE", &temp_url)
+            .set("Destination", &url)
+            .set("Overwrite", "T")
+            .call();
+        if let Err(e) = move_res {
+            let _ = self.req("DELETE", &temp_url).call();
+            return Err(StorageError::Io {
+                path: url,
+                source: io::Error::other(format!("WebDAV atomic MOVE failed: {e}")),
+            });
+        }
         Ok(written)
     }
 

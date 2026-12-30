@@ -379,6 +379,33 @@ impl SynveroService {
         if job.id.trim().is_empty() {
             job.id = Uuid::new_v4().to_string();
         }
+        // P1-09: When require_marker is enabled without an explicit expected_marker_id,
+        // reuse the target's existing marker (never clobbering another job's marker) or
+        // initialize a new one; if the target is offline, pause the job so it never runs unpinned.
+        if job.target.require_marker
+            && job
+                .target
+                .expected_marker_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+        {
+            match self.init_target_marker(&job.target.path, None) {
+                Ok(marker) => {
+                    job.target.expected_marker_id = Some(marker.marker_id);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        job_id = %job.id,
+                        target = %job.target.path,
+                        error = %err,
+                        "Target unreachable while binding identity marker; pausing job until marker is verified"
+                    );
+                    job.enabled = false;
+                }
+            }
+        }
         let reset_baseline = self.config_store.mutate(|cfg| {
             let mut reset = false;
             if let Some(existing) = cfg.jobs.iter_mut().find(|j| j.id == job.id) {
@@ -414,17 +441,24 @@ impl SynveroService {
         Ok(())
     }
 
+    /// Initializes or reuses a target's `.synvero-target` identity marker (P1-09).
+    /// When `marker_id` is `None` and the target already has a valid marker, the existing
+    /// marker is returned untouched so other jobs sharing that target are never locked out.
     pub fn init_target_marker(
         &self,
         target_path: &str,
         marker_id: Option<&str>,
     ) -> Result<TargetMarker, EngineError> {
-        let id = marker_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let ep = crate::open_endpoint_resolved(target_path, synvero_core::SymlinkPolicy::Ignore)?;
+        let requested = marker_id.map(str::trim).filter(|s| !s.is_empty());
+        if requested.is_none() {
+            if let Ok(Some(existing)) = ep.read_existing_marker() {
+                return Ok(existing);
+            }
+        }
+        let id = requested
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-        let ep = crate::open_endpoint_resolved(target_path, synvero_core::SymlinkPolicy::Ignore)?;
         Ok(ep.init_marker(&id)?)
     }
 
@@ -663,42 +697,134 @@ impl SynveroService {
         })
     }
 
-    /// 1-Click Undo: restores files archived into `.synvero-versions/` during the job's most recent run.
+    /// 1-Click Undo (P1-08): replays the exact per-run manifest recorded in SQLite under
+    /// canonical endpoint locks, verifying markers and refusing to clobber files edited after the run.
     pub fn undo_last_run(&self, job_id: &str) -> Result<u32, EngineError> {
         let job = self.find_job(job_id)?;
         let runs = self.db.list_runs(Some(job_id), 1)?;
         let Some(last_run) = runs.first() else {
             return Ok(0);
         };
-        let folder = match &job.deletion_policy {
-            synvero_core::DeletionPolicy::Versioning { folder_name, .. }
-            | synvero_core::DeletionPolicy::StaggeredVersioning { folder_name, .. } => {
-                folder_name.as_str()
-            }
-            _ => synvero_core::DEFAULT_VERSIONS_DIR,
-        };
-        let versions = crate::browser::list_archived_versions(&job.target.path, folder);
-        let window_start = last_run.started_at_ms - 5_000;
-        let window_end = last_run.finished_at_ms + 5_000;
-
-        let mut restored = 0u32;
-        let mut seen = std::collections::HashSet::new();
-        for entry in versions {
-            if entry.archived_at_ms >= window_start
-                && entry.archived_at_ms <= window_end
-                && seen.insert(entry.relative_path.clone())
-                && crate::browser::restore_archived_version(
-                    &job.target.path,
-                    folder,
-                    &entry.archived_relative_path,
-                    &entry.relative_path,
-                )
-                .is_ok()
-            {
-                restored += 1;
-            }
+        let manifest = self.db.list_run_manifest(&last_run.id)?;
+        if manifest.is_empty() {
+            return Ok(0);
         }
-        Ok(restored)
+
+        self.with_endpoint_locks(&[&job.source.path, &job.target.path], || {
+            let source_ep = crate::open_endpoint_resolved(&job.source.path, job.symlink_policy)?;
+            let target_ep = crate::open_endpoint_resolved(&job.target.path, job.symlink_policy)?;
+
+            if !target_ep
+                .probe(
+                    job.target.expected_marker_id.as_deref(),
+                    job.target.require_marker,
+                )
+                .is_ready()
+            {
+                return Err(EngineError::EndpointUnavailable {
+                    side: "target",
+                    reason: "Target endpoint or identity marker is unavailable for Undo".into(),
+                });
+            }
+
+            let tol_ms = i64::from(job.timestamp_tolerance_secs).max(2) * 1000;
+            let mut restored = 0u32;
+            let mut undo_errors: Vec<String> = Vec::new();
+
+            for entry in &manifest {
+                let ep: &dyn synvero_storage::Endpoint = if entry.side == "source" {
+                    if !source_ep
+                        .probe(
+                            job.source.expected_marker_id.as_deref(),
+                            job.source.require_marker,
+                        )
+                        .is_ready()
+                    {
+                        undo_errors.push(format!(
+                            "{}: source endpoint unavailable",
+                            entry.relative_path
+                        ));
+                        continue;
+                    }
+                    source_ep.as_ref()
+                } else {
+                    target_ep.as_ref()
+                };
+
+                // Protect post-run manual edits: if the file currently exists and its size/mtime
+                // no longer matches what the run produced, refuse to overwrite/delete it.
+                if let (Some(exp_sz), Some(exp_ms)) = (entry.new_size, entry.new_modified_ms) {
+                    match ep.stat_file(&entry.relative_path) {
+                        Ok(Some((live_sz, live_ms)))
+                            if live_sz != exp_sz || (live_ms - exp_ms).abs() > tol_ms =>
+                        {
+                            undo_errors.push(format!(
+                                "{}: modified after run (skipping to protect newer edit)",
+                                entry.relative_path
+                            ));
+                            continue;
+                        }
+                        Err(e) => {
+                            undo_errors.push(format!("{}: {e}", entry.relative_path));
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+
+                match entry.action.as_str() {
+                    "copy_to_target" | "copy_to_source" => {
+                        match ep.delete_file(&entry.relative_path) {
+                            Ok(()) => restored += 1,
+                            Err(e) => undo_errors.push(format!("{}: {e}", entry.relative_path)),
+                        }
+                    }
+                    "rename_on_target" => {
+                        if let Some(orig) = entry.rename_from.as_deref() {
+                            match ep.stat_file(orig) {
+                                Ok(Some(_)) => {
+                                    undo_errors.push(format!(
+                                        "{}: original path '{}' already exists",
+                                        entry.relative_path, orig
+                                    ));
+                                }
+                                Ok(None) => match ep.rename_file(&entry.relative_path, orig) {
+                                    Ok(()) => restored += 1,
+                                    Err(e) => {
+                                        undo_errors.push(format!("{}: {e}", entry.relative_path))
+                                    }
+                                },
+                                Err(e) => undo_errors.push(format!("{}: {e}", entry.relative_path)),
+                            }
+                        }
+                    }
+                    "update_target" | "update_source" | "delete_from_target"
+                    | "delete_from_source" => {
+                        if let Some(archive_rel) = entry.archive_path.as_deref() {
+                            match crate::executor::copy_between_to_path(
+                                ep,
+                                ep,
+                                archive_rel,
+                                &entry.relative_path,
+                                None,
+                            ) {
+                                Ok(_) => restored += 1,
+                                Err(e) => undo_errors.push(format!("{}: {e}", entry.relative_path)),
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            if !undo_errors.is_empty() && restored == 0 {
+                return Err(EngineError::PlanChanged(format!(
+                    "Undo could not restore files: {}",
+                    undo_errors.join("; ")
+                )));
+            }
+            Ok(restored)
+        })
     }
 
     pub fn get_statistics(&self) -> Result<synvero_core::SyncStatistics, EngineError> {
@@ -1493,6 +1619,136 @@ mod tests {
             svc.get_preferences().unwrap().language,
             synvero_core::LanguagePreference::De,
             "jobs-only import must preserve existing settings"
+        );
+    }
+
+    #[test]
+    fn p1_08_manifest_undo_reverses_new_files_updates_and_protects_post_run_edits() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(src.join("brand_new.txt"), b"new-content").unwrap();
+        std::fs::write(src.join("edited.txt"), b"v2-from-source").unwrap();
+        std::fs::write(dst.join("edited.txt"), b"v1-original").unwrap();
+
+        let paths = AppPaths::from_portable_root(dir.path().join("data"), true).unwrap();
+        let svc = SynveroService::from_paths(paths).unwrap();
+        let job = JobConfig {
+            id: "j-undo".into(),
+            name: "Undo Test".into(),
+            source: synvero_core::EndpointConfig {
+                path: src.display().to_string(),
+                expected_marker_id: None,
+                require_marker: false,
+            },
+            target: synvero_core::EndpointConfig {
+                path: dst.display().to_string(),
+                expected_marker_id: None,
+                require_marker: false,
+            },
+            extra_targets: Vec::new(),
+            mode: SyncMode::Update,
+            custom_rules: None,
+            compare_method: CompareMethod::SizeAndTime,
+            symlink_policy: synvero_core::SymlinkPolicy::Ignore,
+            preserve_permissions: false,
+            filters: synvero_core::FilterConfig::default(),
+            deletion_guard: synvero_core::DeletionGuardConfig::default(),
+            deletion_policy: synvero_core::DeletionPolicy::Versioning {
+                folder_name: ".synvero-versions".into(),
+                max_versions: 5,
+                max_age_days: 0,
+            },
+            transfer: synvero_core::TransferConfig::default(),
+            trigger: synvero_core::TriggerConfig::default(),
+            conflict_policy: synvero_core::ConflictPolicy::default(),
+            hooks: synvero_core::HooksConfig::default(),
+            min_free_space_mb: 0,
+            detect_renames: true,
+            app_exit_process: None,
+            trigger_on_resume: false,
+            pause_on_battery: false,
+            timestamp_tolerance_secs: 2,
+            enabled: true,
+        };
+        svc.upsert_job(job).unwrap();
+
+        let res = svc.execute_job("j-undo", false).unwrap();
+        assert_eq!(res.run.status, synvero_core::RunStatus::Succeeded);
+        assert!(dst.join("brand_new.txt").exists());
+        assert_eq!(std::fs::read(dst.join("edited.txt")).unwrap(), b"v2-from-source");
+
+        // Now Undo should remove brand_new.txt AND restore edited.txt back to v1-original!
+        let restored = svc.undo_last_run("j-undo").unwrap();
+        assert_eq!(restored, 2);
+        assert!(!dst.join("brand_new.txt").exists());
+        assert_eq!(std::fs::read(dst.join("edited.txt")).unwrap(), b"v1-original");
+    }
+
+    #[test]
+    fn p1_09_init_target_marker_reuses_existing_marker_and_offline_pauses_job() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+
+        let paths = AppPaths::from_portable_root(dir.path().join("data"), true).unwrap();
+        let svc = SynveroService::from_paths(paths).unwrap();
+
+        let first = svc
+            .init_target_marker(&dst.display().to_string(), Some("nas-primary-id"))
+            .unwrap();
+        assert_eq!(first.marker_id, "nas-primary-id");
+
+        // Calling init_target_marker with None must reuse existing marker instead of overwriting it!
+        let reused = svc
+            .init_target_marker(&dst.display().to_string(), None)
+            .unwrap();
+        assert_eq!(reused.marker_id, "nas-primary-id");
+
+        // Adding a second job targeting the same folder with require_marker=true must bind to "nas-primary-id"
+        let saved = svc
+            .upsert_job(JobConfig {
+                id: "j-shared-target".into(),
+                name: "Shared Target".into(),
+                source: synvero_core::EndpointConfig {
+                    path: src.display().to_string(),
+                    expected_marker_id: None,
+                    require_marker: false,
+                },
+                target: synvero_core::EndpointConfig {
+                    path: dst.display().to_string(),
+                    expected_marker_id: None,
+                    require_marker: true,
+                },
+                extra_targets: Vec::new(),
+                mode: SyncMode::Update,
+                custom_rules: None,
+                compare_method: CompareMethod::SizeAndTime,
+                symlink_policy: synvero_core::SymlinkPolicy::Ignore,
+                preserve_permissions: false,
+                filters: synvero_core::FilterConfig::default(),
+                deletion_guard: synvero_core::DeletionGuardConfig::default(),
+                deletion_policy: synvero_core::DeletionPolicy::default(),
+                transfer: synvero_core::TransferConfig::default(),
+                trigger: synvero_core::TriggerConfig::default(),
+                conflict_policy: synvero_core::ConflictPolicy::default(),
+                hooks: synvero_core::HooksConfig::default(),
+                min_free_space_mb: 0,
+                detect_renames: true,
+                app_exit_process: None,
+                trigger_on_resume: false,
+                pause_on_battery: false,
+                timestamp_tolerance_secs: 2,
+                enabled: true,
+            })
+            .unwrap();
+        assert_eq!(
+            saved.target.expected_marker_id.as_deref(),
+            Some("nas-primary-id")
         );
     }
 }

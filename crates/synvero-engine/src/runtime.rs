@@ -24,6 +24,7 @@ pub fn backoff_for_attempt(attempt: u32) -> u32 {
 }
 
 struct WorkerHandle {
+    config: JobConfig,
     stop: Arc<AtomicBool>,
     join: JoinHandle<()>,
 }
@@ -33,7 +34,7 @@ struct WorkerHandle {
 pub struct RuntimeManager {
     service: Arc<SynveroService>,
     states: Arc<Mutex<HashMap<String, RuntimeJobSnapshot>>>,
-    workers: Mutex<Vec<WorkerHandle>>,
+    workers: Mutex<HashMap<String, WorkerHandle>>,
     global_paused: Arc<AtomicBool>,
 }
 
@@ -42,7 +43,7 @@ impl RuntimeManager {
         Self {
             service,
             states: Arc::new(Mutex::new(HashMap::new())),
-            workers: Mutex::new(Vec::new()),
+            workers: Mutex::new(HashMap::new()),
             global_paused: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -82,10 +83,10 @@ impl RuntimeManager {
         self.states.lock().unwrap().values().cloned().collect()
     }
 
-    /// Stops existing background job workers and respawns them from current config.
+    /// Incrementally reconciles background workers with current config (P2-04):
+    /// only stops/restarts workers whose job was removed, disabled, or modified, leaving
+    /// unchanged interval/schedule/realtime jobs running with their existing timers intact.
     pub fn reload_jobs(&self) {
-        self.stop_all();
-
         let jobs = match self.service.list_jobs() {
             Ok(j) => j,
             Err(err) => {
@@ -94,55 +95,100 @@ impl RuntimeManager {
             }
         };
 
+        let mut desired_active: HashMap<String, JobConfig> = HashMap::new();
         let mut states = self.states.lock().unwrap();
-        states.clear();
+        let desired_ids: std::collections::HashSet<&str> =
+            jobs.iter().map(|j| j.id.as_str()).collect();
+        states.retain(|id, _| desired_ids.contains(id.as_str()));
+
         for job in &jobs {
-            let phase = if !job.enabled || matches!(job.trigger, TriggerConfig::Manual) {
+            let has_app_exit = job
+                .app_exit_process
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty());
+            let should_run =
+                job.enabled && (!matches!(job.trigger, TriggerConfig::Manual) || has_app_exit);
+            if should_run {
+                desired_active.insert(job.id.clone(), job.clone());
+            }
+
+            let default_phase = if !should_run {
                 RuntimeJobPhase::ManualOnly
             } else if self.is_paused() {
                 RuntimeJobPhase::Paused
             } else {
                 RuntimeJobPhase::Watching
             };
-            states.insert(
-                job.id.clone(),
-                RuntimeJobSnapshot {
+            states
+                .entry(job.id.clone())
+                .and_modify(|snap| {
+                    if !should_run {
+                        snap.phase = RuntimeJobPhase::ManualOnly;
+                    }
+                })
+                .or_insert_with(|| RuntimeJobSnapshot {
                     job_id: job.id.clone(),
-                    phase,
+                    phase: default_phase,
                     last_event_ms: None,
-                },
-            );
+                });
         }
         drop(states);
 
-        let mut handles = self.workers.lock().unwrap();
-        for job in jobs {
-            let has_app_exit = job
-                .app_exit_process
-                .as_deref()
-                .is_some_and(|p| !p.trim().is_empty());
-            if !job.enabled || (matches!(job.trigger, TriggerConfig::Manual) && !has_app_exit) {
-                continue;
+        let mut to_join: Vec<WorkerHandle> = Vec::new();
+        {
+            let mut workers = self.workers.lock().unwrap();
+            let existing_ids: Vec<String> = workers.keys().cloned().collect();
+            for id in existing_ids {
+                let keep = desired_active
+                    .get(&id)
+                    .is_some_and(|desired| workers.get(&id).is_some_and(|w| w.config == *desired));
+                if !keep {
+                    if let Some(handle) = workers.remove(&id) {
+                        handle.stop.store(true, Ordering::Relaxed);
+                        to_join.push(handle);
+                    }
+                }
             }
-            let stop = Arc::new(AtomicBool::new(false));
-            let stop_clone = Arc::clone(&stop);
-            let service = Arc::clone(&self.service);
-            let states_ref = Arc::clone(&self.states);
-            let paused_ref = Arc::clone(&self.global_paused);
 
-            let join = thread::spawn(move || {
-                run_job_loop(job, service, states_ref, paused_ref, stop_clone);
-            });
-            handles.push(WorkerHandle { stop, join });
+            for (id, job) in desired_active {
+                if workers.contains_key(&id) {
+                    continue;
+                }
+                let stop = Arc::new(AtomicBool::new(false));
+                let stop_clone = Arc::clone(&stop);
+                let service = Arc::clone(&self.service);
+                let states_ref = Arc::clone(&self.states);
+                let paused_ref = Arc::clone(&self.global_paused);
+                let config_snapshot = job.clone();
+
+                let join = thread::spawn(move || {
+                    run_job_loop(job, service, states_ref, paused_ref, stop_clone);
+                });
+                workers.insert(
+                    id,
+                    WorkerHandle {
+                        config: config_snapshot,
+                        stop,
+                        join,
+                    },
+                );
+            }
+        }
+
+        for handle in to_join {
+            let _ = handle.join.join();
         }
     }
 
     pub fn stop_all(&self) {
-        let mut handles = self.workers.lock().unwrap();
-        for h in handles.iter() {
-            h.stop.store(true, Ordering::Relaxed);
-        }
-        for h in handles.drain(..) {
+        let handles: Vec<WorkerHandle> = {
+            let mut workers = self.workers.lock().unwrap();
+            for h in workers.values() {
+                h.stop.store(true, Ordering::Relaxed);
+            }
+            workers.drain().map(|(_, h)| h).collect()
+        };
+        for h in handles {
             let _ = h.join.join();
         }
     }
@@ -270,11 +316,24 @@ fn run_job_loop(
     stop: Arc<AtomicBool>,
 ) {
     let (tx, rx) = mpsc::channel::<()>();
-    let _watcher = if matches!(job.trigger, TriggerConfig::Realtime { .. }) {
-        start_local_watcher(&job.source.path, tx)
+    let is_realtime = matches!(job.trigger, TriggerConfig::Realtime { .. });
+    let watch_target = is_realtime
+        && matches!(
+            job.mode,
+            synvero_core::SyncMode::TwoWay | synvero_core::SyncMode::Restore
+        );
+
+    let mut source_watcher = if is_realtime {
+        start_local_watcher(&job.source.path, tx.clone())
     } else {
         None
     };
+    let mut target_watcher = if watch_target {
+        start_local_watcher(&job.target.path, tx.clone())
+    } else {
+        None
+    };
+    let mut last_watcher_retry = Instant::now();
 
     let debounce = match job.trigger {
         TriggerConfig::Realtime { debounce_secs, .. } => {
@@ -283,7 +342,7 @@ fn run_job_loop(
         _ => Duration::from_secs(1),
     };
 
-    let periodic_interval = match job.trigger {
+    let configured_periodic_interval = match job.trigger {
         TriggerConfig::Realtime {
             fallback_scan_minutes,
             ..
@@ -296,20 +355,20 @@ fn run_job_loop(
         _ => None,
     };
 
-    let mut next_scheduled_at: Option<Instant> = match &job.trigger {
+    // P2-02: Store timezone-aware absolute UTC deadline instead of truncated monotonic seconds.
+    let mut next_scheduled_utc: Option<chrono::DateTime<Utc>> = match &job.trigger {
         TriggerConfig::Schedule {
             hour,
             minute,
             days_of_week,
             days_of_month,
-        } => synvero_core::seconds_until_next_run(
+        } => synvero_core::next_scheduled_utc(
             chrono::Local::now(),
             *hour,
             *minute,
             days_of_week,
             days_of_month,
-        )
-        .map(|secs| Instant::now() + Duration::from_secs(secs)),
+        ),
         _ => None,
     };
 
@@ -330,8 +389,32 @@ fn run_job_loop(
         .is_some_and(is_process_running);
     let mut reconnect_attempt: u32 = 0;
     let mut next_retry_at: Option<Instant> = None;
+    let mut wol_sent_for_offline = false;
 
     while !stop.load(Ordering::Relaxed) {
+        // P1-19: If a realtime watcher failed to attach (e.g. directory missing at startup),
+        // retry attaching every 30s and keep polling active so no changes are silently missed.
+        if is_realtime
+            && (source_watcher.is_none() || (watch_target && target_watcher.is_none()))
+            && last_watcher_retry.elapsed() >= Duration::from_secs(30)
+        {
+            last_watcher_retry = Instant::now();
+            if source_watcher.is_none() {
+                if let Some(w) = start_local_watcher(&job.source.path, tx.clone()) {
+                    tracing::info!(job_id = %job.id, "Re-attached realtime source watcher");
+                    source_watcher = Some(w);
+                    pending_sync = true;
+                }
+            }
+            if watch_target && target_watcher.is_none() {
+                if let Some(w) = start_local_watcher(&job.target.path, tx.clone()) {
+                    tracing::info!(job_id = %job.id, "Re-attached realtime target watcher");
+                    target_watcher = Some(w);
+                    pending_sync = true;
+                }
+            }
+        }
+
         // Detect standby/sleep resume via wall-clock jump vs monotonic clock.
         if job.trigger_on_resume {
             let now_wall = std::time::SystemTime::now();
@@ -386,13 +469,22 @@ fn run_job_loop(
             continue;
         }
 
-        if let Some(interval) = periodic_interval {
+        // P1-19: When any required realtime watcher is unavailable, fall back to a 30s poll.
+        let watcher_degraded =
+            is_realtime && (source_watcher.is_none() || (watch_target && target_watcher.is_none()));
+        let effective_periodic = match (configured_periodic_interval, watcher_degraded) {
+            (Some(d), true) => Some(d.min(Duration::from_secs(30))),
+            (None, true) => Some(Duration::from_secs(30)),
+            (other, false) => other,
+        };
+        if let Some(interval) = effective_periodic {
             if last_periodic_run.elapsed() >= interval {
                 pending_sync = true;
                 last_periodic_run = Instant::now();
             }
         }
 
+        // P2-02: Verify absolute UTC deadline before firing and advance strictly past Utc::now().
         if let TriggerConfig::Schedule {
             hour,
             minute,
@@ -400,16 +492,16 @@ fn run_job_loop(
             days_of_month,
         } = &job.trigger
         {
-            if next_scheduled_at.is_some_and(|t| Instant::now() >= t) {
+            let now_utc = Utc::now();
+            if next_scheduled_utc.is_some_and(|t| now_utc >= t) {
                 pending_sync = true;
-                next_scheduled_at = synvero_core::seconds_until_next_run(
+                next_scheduled_utc = synvero_core::next_scheduled_utc(
                     chrono::Local::now(),
                     *hour,
                     *minute,
                     days_of_week,
                     days_of_month,
-                )
-                .map(|secs| Instant::now() + Duration::from_secs(secs));
+                );
             }
         }
 
@@ -419,26 +511,45 @@ fn run_job_loop(
             .unwrap_or(true);
 
         if (pending_sync && debounce_elapsed && next_retry_at.is_none()) || retry_due {
-            let src_probe = match crate::open_endpoint_resolved(&job.source.path, job.symlink_policy)
-            {
-                Ok(ep) => ep.probe(
-                    job.source.expected_marker_id.as_deref(),
-                    job.source.require_marker,
-                ),
+            let probe_side = |ep_cfg: &synvero_core::EndpointConfig| match crate::open_endpoint_resolved(
+                &ep_cfg.path,
+                job.symlink_policy,
+            ) {
+                Ok(ep) => ep.probe(ep_cfg.expected_marker_id.as_deref(), ep_cfg.require_marker),
                 Err(e) => synvero_core::ProbeStatus::TargetUnavailable {
                     reason: e.to_string(),
                 },
             };
-            let dst_probe = match crate::open_endpoint_resolved(&job.target.path, job.symlink_policy)
-            {
-                Ok(ep) => ep.probe(
-                    job.target.expected_marker_id.as_deref(),
-                    job.target.require_marker,
-                ),
-                Err(e) => synvero_core::ProbeStatus::TargetUnavailable {
-                    reason: e.to_string(),
-                },
-            };
+
+            let src_probe = probe_side(&job.source);
+            let mut dst_probe = probe_side(&job.target);
+
+            // P1-20: Unified Wake-on-LAN before entering reconnect backoff so sleeping NAS
+            // targets are woken in background realtime/interval/schedule runs too.
+            if src_probe.is_ready() && !dst_probe.is_ready() && !wol_sent_for_offline {
+                if let Some(mac) = job
+                    .hooks
+                    .wol_mac
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                {
+                    wol_sent_for_offline = true;
+                    tracing::info!(job_id = %job.id, mac = %mac, "Sending Wake-on-LAN before reconnect backoff");
+                    if let Err(err) = crate::hooks::send_wol(mac) {
+                        tracing::warn!(job_id = %job.id, error = %err, "Wake-on-LAN packet failed");
+                    } else if job.hooks.wol_wait_secs > 0 {
+                        let wait_until = Instant::now()
+                            + Duration::from_secs(u64::from(job.hooks.wol_wait_secs.min(120)));
+                        while Instant::now() < wait_until && !stop.load(Ordering::Relaxed) {
+                            thread::sleep(Duration::from_millis(250));
+                        }
+                        if !stop.load(Ordering::Relaxed) {
+                            dst_probe = probe_side(&job.target);
+                        }
+                    }
+                }
+            }
 
             if !src_probe.is_ready() || !dst_probe.is_ready() {
                 let reason = format!(
@@ -472,6 +583,7 @@ fn run_job_loop(
                 let was_offline = reconnect_attempt > 0;
                 reconnect_attempt = 0;
                 next_retry_at = None;
+                wol_sent_for_offline = false;
                 pending_sync = false;
                 last_fs_change = None;
                 last_periodic_run = Instant::now();

@@ -6,6 +6,23 @@ pub enum SecretError {
     Store(String),
 }
 
+/// Identifies which credential backend is active on this platform (P2-01).
+pub fn secret_store_backend_name() -> &'static str {
+    #[cfg(windows)]
+    {
+        "windows_credential_manager"
+    }
+    #[cfg(not(windows))]
+    {
+        "session_memory_only"
+    }
+}
+
+/// Returns `true` when stored secrets survive process restarts across UI and daemon (P2-01).
+pub fn is_persistent_secret_store() -> bool {
+    cfg!(windows)
+}
+
 #[cfg(windows)]
 const SERVICE_NAME: &str = "Synvero";
 

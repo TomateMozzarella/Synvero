@@ -152,7 +152,7 @@ impl LocalEndpoint {
         relative_path: &str,
         target_path: &Path,
         folder_name: &str,
-    ) -> Result<(PathBuf, String, Option<String>), StorageError> {
+    ) -> Result<(PathBuf, String, Option<String>, String), StorageError> {
         let normalized = normalize_relative_path(relative_path)?;
         let folder = folder_name.trim().trim_matches(['/', '\\']);
         let folder = if folder.is_empty() {
@@ -188,7 +188,7 @@ impl LocalEndpoint {
             Some(e) => format!("{stem}.{stamp}.{e}"),
             None => format!("{stem}.{stamp}"),
         };
-        let archived_path = version_dir.join(archived_name);
+        let archived_path = version_dir.join(&archived_name);
 
         fs::copy(target_path, &archived_path).map_err(|source| StorageError::Io {
             path: archived_path.display().to_string(),
@@ -199,11 +199,20 @@ impl LocalEndpoint {
             let _ = archived_file.set_modified(SystemTime::now());
         }
 
-        Ok((version_dir, stem.to_string(), ext.map(str::to_string)))
+        let archived_rel = match rel_dir {
+            Some(d) => format!("{folder}/{d}/{archived_name}"),
+            None => format!("{folder}/{archived_name}"),
+        };
+
+        Ok((version_dir, stem.to_string(), ext.map(str::to_string), archived_rel))
     }
 }
 
 impl Endpoint for LocalEndpoint {
+    fn read_existing_marker(&self) -> Result<Option<TargetMarker>, StorageError> {
+        self.read_marker()
+    }
+
     fn is_single_file(&self) -> Option<String> {
         if fs::metadata(&self.root).is_ok_and(|m| m.is_file()) {
             self.root
@@ -463,7 +472,7 @@ impl Endpoint for LocalEndpoint {
             writer.flush()?;
             let inner = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
             inner.sync_all()?;
-            let _ = inner.set_modified(ms_to_system_time(modified_ms));
+            inner.set_modified(ms_to_system_time(modified_ms))?;
             drop(inner);
 
             replace_file(&temp_path, &target_path)?;
@@ -487,38 +496,48 @@ impl Endpoint for LocalEndpoint {
         relative_path: &str,
         policy: &DeletionPolicy,
     ) -> Result<(), StorageError> {
+        let _ = self.archive_before_overwrite_returning_path(relative_path, policy)?;
+        Ok(())
+    }
+
+    fn archive_before_overwrite_returning_path(
+        &self,
+        relative_path: &str,
+        policy: &DeletionPolicy,
+    ) -> Result<Option<String>, StorageError> {
         let target_path = self.resolve_relative(relative_path)?;
         if !target_path.exists() {
-            return Ok(());
+            return Ok(None);
         }
 
         match policy {
-            DeletionPolicy::Permanent => Ok(()),
+            DeletionPolicy::Permanent => Ok(None),
             DeletionPolicy::RecycleBin => {
                 let shell_path = strip_extended_prefix_for_shell(&target_path);
                 trash::delete(&shell_path).map_err(|err| StorageError::Trash {
                     path: shell_path.display().to_string(),
                     message: err.to_string(),
-                })
+                })?;
+                Ok(None)
             }
             DeletionPolicy::Versioning {
                 folder_name,
                 max_versions,
                 max_age_days,
             } => {
-                let (version_dir, stem, ext) =
+                let (version_dir, stem, ext, archived_rel) =
                     self.archive_version_copy(relative_path, &target_path, folder_name)?;
                 prune_versions(&version_dir, &stem, ext.as_deref(), *max_versions, *max_age_days);
-                Ok(())
+                Ok(Some(archived_rel))
             }
             DeletionPolicy::StaggeredVersioning {
                 folder_name,
                 max_age_days,
             } => {
-                let (version_dir, stem, ext) =
+                let (version_dir, stem, ext, archived_rel) =
                     self.archive_version_copy(relative_path, &target_path, folder_name)?;
                 prune_staggered_versions(&version_dir, &stem, ext.as_deref(), *max_age_days);
-                Ok(())
+                Ok(Some(archived_rel))
             }
         }
     }

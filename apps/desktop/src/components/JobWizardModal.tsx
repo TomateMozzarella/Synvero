@@ -329,13 +329,19 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
     setSaving(true);
     setError(null);
     try {
-      let resolvedMarkerId = markerId.trim() || null;
+      const targetPathChanged =
+        initialJob != null &&
+        normalizeForCompare(targetPath) !== normalizeForCompare(initialJob.target.path);
+      const sourcePathChanged =
+        initialJob != null &&
+        normalizeForCompare(sourcePath) !== normalizeForCompare(initialJob.source.path);
+
+      let resolvedMarkerId = targetPathChanged ? null : markerId.trim() || null;
       if (requireMarker && !resolvedMarkerId) {
         try {
           resolvedMarkerId = await api.initTargetMarker(targetPath.trim(), null);
         } catch {
-          // If target is currently offline, keep requireMarker enabled with a generated ID
-          // so the user can initialize it once online.
+          // If target is currently offline, backend upsert_job will pause the job until verified.
         }
       }
 
@@ -365,7 +371,9 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
         name: effectiveName,
         source: {
           path: sourcePath.trim(),
-          expected_marker_id: initialJob?.source.expected_marker_id ?? null,
+          expected_marker_id: sourcePathChanged
+            ? null
+            : (initialJob?.source.expected_marker_id ?? null),
           require_marker: initialJob?.source.require_marker ?? false,
         },
         target: {

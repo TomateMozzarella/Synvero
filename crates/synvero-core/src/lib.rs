@@ -13,4 +13,4 @@ pub use paths::{
 };
 pub use planner::build_plan;
 pub use safety::{evaluate_safety, evaluate_safety_per_side};
-pub use schedule::{next_scheduled_naive, seconds_until_next_run};
+pub use schedule::{next_scheduled_naive, next_scheduled_utc, seconds_until_next_run};

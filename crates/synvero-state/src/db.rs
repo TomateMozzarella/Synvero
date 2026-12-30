@@ -6,6 +6,21 @@ use rusqlite::{params, Connection, OptionalExtension};
 use synvero_core::{BaselineEntry, ConflictKind, ConflictRecord, RunRecord, RunStatus, SyncMode};
 use thiserror::Error;
 
+/// Durable per-file record of every action performed during a sync run, enabling exact
+/// run-scoped Undo without time-window guessing (P1-08).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunManifestEntry {
+    pub run_id: String,
+    pub job_id: String,
+    pub side: String,
+    pub action: String,
+    pub relative_path: String,
+    pub rename_from: Option<String>,
+    pub archive_path: Option<String>,
+    pub new_size: Option<u64>,
+    pub new_modified_ms: Option<i64>,
+}
+
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error("SQLite error: {0}")]
@@ -76,6 +91,22 @@ impl StateDb {
 
             CREATE INDEX IF NOT EXISTS idx_run_history_job_started
                 ON run_history (job_id, started_at_ms DESC);
+
+            CREATE TABLE IF NOT EXISTS run_manifest (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                job_id TEXT NOT NULL,
+                side TEXT NOT NULL,
+                action TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                rename_from TEXT,
+                archive_path TEXT,
+                new_size INTEGER,
+                new_modified_ms INTEGER
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_run_manifest_run
+                ON run_manifest (run_id);
 
             CREATE TABLE IF NOT EXISTS conflicts (
                 id TEXT PRIMARY KEY,
@@ -340,6 +371,58 @@ impl StateDb {
         stmt.query_row([job_id], map_run_row)
             .optional()
             .map_err(DbError::from)
+    }
+    pub fn insert_run_manifest_entry(&self, entry: &RunManifestEntry) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO run_manifest
+                (run_id, job_id, side, action, relative_path, rename_from, archive_path, new_size, new_modified_ms)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "#,
+            params![
+                entry.run_id,
+                entry.job_id,
+                entry.side,
+                entry.action,
+                entry.relative_path,
+                entry.rename_from,
+                entry.archive_path,
+                entry.new_size.map(|v| v as i64),
+                entry.new_modified_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_run_manifest(&self, run_id: &str) -> Result<Vec<RunManifestEntry>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT run_id, job_id, side, action, relative_path, rename_from, archive_path, new_size, new_modified_ms
+            FROM run_manifest
+            WHERE run_id = ?1
+            ORDER BY id DESC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![run_id], |row| {
+            Ok(RunManifestEntry {
+                run_id: row.get(0)?,
+                job_id: row.get(1)?,
+                side: row.get(2)?,
+                action: row.get(3)?,
+                relative_path: row.get(4)?,
+                rename_from: row.get(5)?,
+                archive_path: row.get(6)?,
+                new_size: row.get::<_, Option<i64>>(7)?.map(|v| v as u64),
+                new_modified_ms: row.get(8)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 }
 

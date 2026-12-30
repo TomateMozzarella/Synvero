@@ -2,6 +2,22 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.18] - 2026-12-30
+
+### Remote Backends, Runtime Reliability & Operational Hardening (Welle 3 — Final Review Wave)
+- **Exact Per-Run Manifest Undo (`P1-08`):** Every sync run now records exact per-file actions (`copy`, `update`, `delete`, `rename`, archive paths, and post-run sizes/mtimes) in SQLite `run_manifest`. 1-Click Undo replays the exact manifest under canonical endpoint locks, verifies target/source markers, reverses new files and renames as well as archived overwrites, and refuses to clobber files edited manually after the run.
+- **Safe Marker Reuse & Path-Change Reset (`P1-09`):** `init_target_marker` now reuses existing `.synvero-target` markers instead of overwriting them and locking out sibling jobs; `upsert_job` binds existing markers or pauses offline `require_marker` jobs until verified; editing a job's source/target path in the Wizard clears stale marker IDs.
+- **Two-Phase Atomic SFTP Staging (`P1-11`):** SFTP uploads now stage into unique `.synvero.tmp.<uuid>` sibling files, reliably kill/reap SSH child processes and clean up partial temp files on local read errors, and verify remote byte size before `touch` + atomic `mv`.
+- **Honest Remote Capabilities & Real SFTP Mtime (`P1-12`):** Extended `EndpointCapabilities` with `supports_content_hash` and `supports_set_mtime`; SFTP queries actual remote mtime via `stat` on `open_read` and rejects unsupported server-side BLAKE3 hash scans explicitly instead of silently returning `None`.
+- **Streaming WebDAV GET/PUT + Atomic MOVE (`P1-13`):** Eliminated full-file RAM buffering in WebDAV `open_read` and `write_atomic`, streaming uploads into unique sibling temp resources and publishing atomically via WebDAV `MOVE (Overwrite: T)` with automatic temp cleanup on failure.
+- **Two-Way Realtime Watching & Watcher Auto-Recovery (`P1-19`):** Realtime jobs in *Two-Way* and *Restore* modes now watch both source and target directories; if any watcher fails to attach (e.g. offline drive at startup), the runtime automatically falls back to a 30s poll and retries attaching the watcher until recovered.
+- **Unified Background Wake-on-LAN (`P1-20`):** Background realtime, interval, and scheduled workers now send bounded Wake-on-LAN packets (with interruptible wait) before entering the reconnect backoff loop so sleeping NAS targets wake automatically.
+- **Mid-Transfer Mutation & Pre-Delete Verification (`P1-22`):** Destructive deletes verify live file metadata against the scanned snapshot before removing files; copies verify exact byte count and post-copy source stability so torn transfers are retried or surfaced instead of corrupting the baseline.
+- **Secret Store Persistence Transparency (`P2-01`):** Added `secret_store_backend_name()` and `is_persistent_secret_store()` in `synvero-state` to make Windows Credential Manager vs. non-Windows session memory explicit.
+- **Timezone & DST-Safe Calendar Scheduling (`P2-02`):** Added `next_scheduled_utc` with explicit DST spring-forward/fall-back handling, ceiling-rounded wait durations (`seconds_until_next_run`), and absolute UTC deadline verification in `RuntimeManager` so scheduled jobs never fire early or twice.
+- **Surfaced Permission & Mtime Errors (`P2-03`):** `preserve_permissions` errors are now propagated into run errors (`PartialFailure`) instead of silently discarded, and `set_modified` failures are logged explicitly.
+- **Incremental Background Worker Reload (`P2-04`):** `RuntimeManager::reload_jobs` now diffs active workers by `JobConfig`, restarting only modified/removed jobs so editing Job A never restarts or triggers unchanged Job B.
+
 ## [0.9.17] - 2026-12-30
 
 ### Reliability, Concurrency & Data-Safety Hardening (Welle 2)
