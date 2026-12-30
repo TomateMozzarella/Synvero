@@ -108,6 +108,14 @@ impl SftpEndpoint {
 }
 
 impl Endpoint for SftpEndpoint {
+    fn capabilities(&self) -> crate::endpoint::EndpointCapabilities {
+        crate::endpoint::EndpointCapabilities {
+            supports_recycle_bin: false,
+            supports_versioning: false,
+            supports_rename: true,
+        }
+    }
+
     fn probe(&self, expected_marker_id: Option<&str>, require_marker: bool) -> ProbeStatus {
         let check = self
             .ssh_cmd()
@@ -305,10 +313,17 @@ impl Endpoint for SftpEndpoint {
 
     fn archive_before_overwrite(
         &self,
-        _relative_path: &str,
-        _policy: &DeletionPolicy,
+        relative_path: &str,
+        policy: &DeletionPolicy,
     ) -> Result<(), StorageError> {
-        Ok(())
+        match policy {
+            DeletionPolicy::Permanent => Ok(()),
+            DeletionPolicy::RecycleBin
+            | DeletionPolicy::Versioning { .. }
+            | DeletionPolicy::StaggeredVersioning { .. } => Err(StorageError::Unsupported(format!(
+                "SFTP endpoint does not support archiving/versioning policy {policy:?} for '{relative_path}'."
+            ))),
+        }
     }
 
     fn delete_file(&self, relative_path: &str) -> Result<(), StorageError> {

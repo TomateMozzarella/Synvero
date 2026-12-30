@@ -153,14 +153,39 @@ pub fn build_plan(
         total_reference_files,
     );
 
+    let fingerprint = compute_plan_fingerprint(&job.id, job.mode, &items);
+
     SyncPlan {
         job_id: job.id.clone(),
         mode: job.mode,
         generated_at_ms: Utc::now().timestamp_millis(),
+        fingerprint,
         items,
         summary,
         safety,
     }
+}
+
+/// P0-06: Deterministic BLAKE3 fingerprint of a planned action list so execution confirmed from
+/// a preview can reject stale plans if files changed between preview and execution.
+pub fn compute_plan_fingerprint(job_id: &str, mode: SyncMode, items: &[PlanItem]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(job_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(format!("{mode:?}").as_bytes());
+    hasher.update(b"\0");
+    for item in items {
+        hasher.update(item.relative_path.as_bytes());
+        hasher.update(b"|");
+        if let Some(from) = &item.from_relative_path {
+            hasher.update(from.as_bytes());
+        }
+        hasher.update(b"|");
+        hasher.update(format!("{:?}", item.action).as_bytes());
+        hasher.update(b"|");
+        hasher.update(format!("{:?}|{:?}|{:?}|{:?}\n", item.source_size, item.target_size, item.source_modified_ms, item.target_modified_ms).as_bytes());
+    }
+    hasher.finalize().to_hex().to_string()
 }
 
 fn apply_custom_action(
@@ -701,7 +726,7 @@ fn emit_conflict(
 fn detect_target_renames(
     source: &BTreeMap<String, FileEntry>,
     target: &BTreeMap<String, FileEntry>,
-    tolerance_ms: i64,
+    _tolerance_ms: i64,
     items: &mut Vec<PlanItem>,
     summary: &mut PlanSummary,
 ) {
@@ -748,9 +773,10 @@ fn detect_target_renames(
             if dst_entry.size != src_entry.size {
                 continue;
             }
+            // P0-01: Never rename without a verified matching content hash on both sides.
             let same_content = match (&src_entry.hash, &dst_entry.hash) {
                 (Some(sh), Some(dh)) => sh == dh,
-                _ => (src_entry.modified_ms - dst_entry.modified_ms).abs() <= tolerance_ms,
+                _ => false,
             };
             if same_content {
                 best_del_pos = Some(pos);
@@ -829,9 +855,12 @@ fn changed_from_baseline(
         return true;
     }
     if method == CompareMethod::ContentHash {
-        if let (Some(eh), Some(bh)) = (&entry.hash, &base.hash) {
-            return eh != bh;
-        }
+        // P0-04: In ContentHash mode, treat a missing hash conservatively as changed so an
+        // equal-length same-mtime edit raises a conflict instead of being silently deleted.
+        return match (&entry.hash, &base.hash) {
+            (Some(eh), Some(bh)) => eh != bh,
+            _ => true,
+        };
     }
     (entry.modified_ms - base.modified_ms).abs() > tolerance_ms
 }
@@ -946,11 +975,33 @@ mod tests {
         )
     }
 
+    fn entry_with_hash(path: &str, size: u64, modified_ms: i64, hash: &str) -> (String, FileEntry) {
+        (
+            path.to_string(),
+            FileEntry {
+                relative_path: path.to_string(),
+                size,
+                modified_ms,
+                hash: Some(hash.to_string()),
+            },
+        )
+    }
+
     #[test]
     fn mirror_mode_detects_renamed_file_in_place() {
         let job = sample_job(SyncMode::Mirror);
-        let source = BTreeMap::from([entry("docs/renamed.pdf", 4096, 1_700_000_000_000)]);
-        let target = BTreeMap::from([entry("docs/original.pdf", 4096, 1_700_000_000_000)]);
+        let source = BTreeMap::from([entry_with_hash(
+            "docs/renamed.pdf",
+            4096,
+            1_700_000_000_000,
+            "hash-pdf-1",
+        )]);
+        let target = BTreeMap::from([entry_with_hash(
+            "docs/original.pdf",
+            4096,
+            1_700_000_000_000,
+            "hash-pdf-1",
+        )]);
         let plan = build_plan(&job, &source, &target, &BTreeMap::new());
         assert_eq!(plan.summary.files_to_rename, 1);
         assert_eq!(plan.summary.files_to_copy, 0);
@@ -963,6 +1014,40 @@ mod tests {
             Some("docs/original.pdf")
         );
         assert_eq!(plan.items[0].relative_path, "docs/renamed.pdf");
+    }
+
+    #[test]
+    fn p0_01_never_renames_without_matching_content_hash() {
+        let job = sample_job(SyncMode::Mirror);
+        // Same size and identical mtime, but no hash or mismatched hashes:
+        let source = BTreeMap::from([entry("docs/neu.txt", 3, 1_700_000_000_000)]);
+        let target = BTreeMap::from([entry("docs/alt.txt", 3, 1_700_000_000_000)]);
+        let plan = build_plan(&job, &source, &target, &BTreeMap::new());
+        assert_eq!(plan.summary.files_to_rename, 0);
+        assert_eq!(plan.summary.files_to_copy, 1);
+        assert_eq!(plan.summary.files_to_delete, 1);
+    }
+
+    #[test]
+    fn p0_04_content_hash_protects_equal_length_same_mtime_edit_against_deletion() {
+        let mut job = sample_job(SyncMode::TwoWay);
+        job.compare_method = CompareMethod::ContentHash;
+        let base = BTreeMap::from([(
+            "secret.bin".to_string(),
+            BaselineEntry {
+                relative_path: "secret.bin".to_string(),
+                size: 4,
+                modified_ms: 50_000,
+                hash: Some("hash-old".to_string()),
+                synced_at_ms: 50_000,
+            },
+        )]);
+        // Source edited with SAME size & SAME mtime, target deleted:
+        let src = BTreeMap::from([entry_with_hash("secret.bin", 4, 50_000, "hash-new")]);
+        let dst = BTreeMap::new();
+        let plan = build_plan(&job, &src, &dst, &base);
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.items[0].action, ActionKind::Conflict);
     }
 
     fn base_entry(path: &str, size: u64, modified_ms: i64) -> (String, BaselineEntry) {

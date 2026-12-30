@@ -7,12 +7,13 @@ pub const DELTA_MIN_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// Default fixed block size (1 MiB) for BLAKE3 block-level delta comparison.
 pub const DEFAULT_BLOCK_SIZE: usize = 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeltaStats {
     pub total_blocks: u64,
     pub changed_blocks: u64,
     pub bytes_written: u64,
     pub bytes_saved: u64,
+    pub content_hash: String,
 }
 
 /// Computes fixed-size BLAKE3 block digests for an existing file.
@@ -30,9 +31,11 @@ pub fn compute_block_hashes(path: &Path, block_size: usize) -> io::Result<Vec<[u
     Ok(hashes)
 }
 
-/// Synchronizes `source_path` to `target_path` by comparing BLAKE3 hashes of fixed-size
-/// blocks and only writing changed blocks into `target_path`, reducing network I/O for
-/// large container/image/database files.
+/// Crash-safe block-level delta sync (P0-08):
+/// Compares fixed-size BLAKE3 block hashes between `source_path` and `target_path`,
+/// reconstructs unchanged blocks from `target_path` + changed blocks from `source_path`
+/// into a unique sibling temp file, fsyncs, and atomically replaces `target_path`.
+/// A power loss or crash mid-transfer leaves `target_path` completely intact.
 pub fn sync_file_delta(
     source_path: &Path,
     target_path: &Path,
@@ -42,51 +45,119 @@ pub fn sync_file_delta(
     let target_hashes = compute_block_hashes(target_path, bs)?;
     let src_meta = fs::metadata(source_path)?;
     let src_len = src_meta.len();
+    let dst_len = fs::metadata(target_path)?.len();
+
+    let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
+    let tmp_name = format!(
+        "{}delta-{}",
+        synvero_core::TEMP_FILE_PREFIX,
+        uuid::Uuid::new_v4()
+    );
+    let tmp_path = parent.join(tmp_name);
 
     let mut src = File::open(source_path)?;
-    let mut dst = fs::OpenOptions::new().read(true).write(true).open(target_path)?;
+    let mut old_dst = File::open(target_path)?;
+    let mut staged = File::create(&tmp_path)?;
 
-    let mut buf = vec![0u8; bs];
-    let mut total_blocks = 0u64;
-    let mut changed_blocks = 0u64;
-    let mut bytes_written = 0u64;
-    let mut bytes_saved = 0u64;
-    let mut block_idx = 0usize;
+    let result: io::Result<DeltaStats> = (|| {
+        let mut src_buf = vec![0u8; bs];
+        let mut dst_buf = vec![0u8; bs];
+        let mut full_hasher = blake3::Hasher::new();
+        let mut total_blocks = 0u64;
+        let mut changed_blocks = 0u64;
+        let mut bytes_written = 0u64;
+        let mut bytes_saved = 0u64;
+        let mut block_idx = 0usize;
 
-    loop {
-        let n = read_full(&mut src, &mut buf)?;
-        if n == 0 {
-            break;
-        }
-        total_blocks += 1;
-        let src_hash = *blake3::hash(&buf[..n]).as_bytes();
-        let unchanged = target_hashes.get(block_idx) == Some(&src_hash)
-            && ((block_idx as u64) * (bs as u64) + (n as u64) <= dst.metadata()?.len());
-
-        if unchanged {
-            bytes_saved += n as u64;
-        } else {
+        loop {
+            let n = read_full(&mut src, &mut src_buf)?;
+            if n == 0 {
+                break;
+            }
+            total_blocks += 1;
+            full_hasher.update(&src_buf[..n]);
+            let src_hash = *blake3::hash(&src_buf[..n]).as_bytes();
             let offset = (block_idx as u64) * (bs as u64);
-            dst.seek(SeekFrom::Start(offset))?;
-            dst.write_all(&buf[..n])?;
-            changed_blocks += 1;
-            bytes_written += n as u64;
+            let unchanged = target_hashes.get(block_idx) == Some(&src_hash)
+                && offset.saturating_add(n as u64) <= dst_len;
+
+            if unchanged {
+                old_dst.seek(SeekFrom::Start(offset))?;
+                let rn = read_full(&mut old_dst, &mut dst_buf[..n])?;
+                if rn == n && *blake3::hash(&dst_buf[..n]).as_bytes() == src_hash {
+                    staged.write_all(&dst_buf[..n])?;
+                    bytes_saved += n as u64;
+                } else {
+                    staged.write_all(&src_buf[..n])?;
+                    changed_blocks += 1;
+                    bytes_written += n as u64;
+                }
+            } else {
+                staged.write_all(&src_buf[..n])?;
+                changed_blocks += 1;
+                bytes_written += n as u64;
+            }
+            block_idx += 1;
         }
-        block_idx += 1;
-    }
 
-    dst.set_len(src_len)?;
-    dst.sync_all()?;
-    if let Ok(mtime) = src_meta.modified() {
-        let _ = dst.set_modified(mtime);
-    }
+        staged.sync_all()?;
+        let staged_len = staged.metadata()?.len();
+        if staged_len != src_len {
+            return Err(io::Error::other(format!(
+                "staged delta size mismatch: expected {src_len}, got {staged_len}"
+            )));
+        }
+        if let Ok(mtime) = src_meta.modified() {
+            let _ = staged.set_modified(mtime);
+        }
+        drop(staged);
+        drop(old_dst);
 
-    Ok(DeltaStats {
-        total_blocks,
-        changed_blocks,
-        bytes_written,
-        bytes_saved,
-    })
+        atomic_replace_file(&tmp_path, target_path)?;
+
+        Ok(DeltaStats {
+            total_blocks,
+            changed_blocks,
+            bytes_written,
+            bytes_saved,
+            content_hash: full_hasher.finalize().to_hex().to_string(),
+        })
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    result
+}
+
+#[cfg(not(windows))]
+fn atomic_replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+#[cfg(windows)]
+fn atomic_replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(lpExistingFileName: *const u16, lpNewFileName: *const u16, dwFlags: u32) -> i32;
+    }
+    let from_w: Vec<u16> = from.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let to_w: Vec<u16> = to.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let ok = unsafe {
+        MoveFileExW(
+            from_w.as_ptr(),
+            to_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 fn read_full(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
@@ -126,5 +197,6 @@ mod tests {
         assert_eq!(stats.bytes_written, 4096);
         assert_eq!(stats.bytes_saved, 7 * 4096);
         assert_eq!(fs::read(&dst).unwrap(), initial);
+        assert_eq!(stats.content_hash, blake3::hash(&initial).to_hex().as_str());
     }
 }

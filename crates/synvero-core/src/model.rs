@@ -476,6 +476,8 @@ pub struct SyncPlan {
     pub mode: SyncMode,
     #[ts(type = "number")]
     pub generated_at_ms: i64,
+    #[serde(default)]
+    pub fingerprint: String,
     pub items: Vec<PlanItem>,
     pub summary: PlanSummary,
     pub safety: SafetyCheck,

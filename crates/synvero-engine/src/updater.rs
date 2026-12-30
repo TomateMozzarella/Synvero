@@ -126,7 +126,7 @@ where
         .timeout(Duration::from_secs(120))
         .build();
 
-    // Fetch optional SHA256SUMS.txt first so we can verify integrity.
+    // P1-17: SHA256SUMS.txt verification is strictly mandatory — refuse to install without a valid checksum.
     let expected_sha256 = release
         .assets
         .iter()
@@ -146,7 +146,13 @@ where
                 .into_string()
                 .ok()?;
             parse_sha256_for_asset(&text, &asset.name)
-        });
+        })
+        .ok_or_else(|| {
+            format!(
+                "Refusing to install {}: SHA256SUMS.txt checksum is missing or unreadable in release v{latest}.",
+                asset.name
+            )
+        })?;
 
     let update_dir = std::env::temp_dir().join("synvero-update");
     fs::create_dir_all(&update_dir)
@@ -213,16 +219,11 @@ where
     });
 
     let actual_hex = format!("{:x}", hasher.finalize());
-    if let Some(expected) = expected_sha256 {
-        if !actual_hex.eq_ignore_ascii_case(&expected) {
-            let _ = fs::remove_file(&dest_path);
-            return Err(format!(
-                "SHA-256 verification failed for {} (expected {expected}, got {actual_hex})",
-                asset.name
-            ));
-        }
-        tracing::info!(asset = %asset.name, sha256 = %actual_hex, "Update SHA-256 verified");
+    if let Err(err) = verify_update_checksum(Some(&expected_sha256), &actual_hex, &asset.name) {
+        let _ = fs::remove_file(&dest_path);
+        return Err(err);
     }
+    tracing::info!(asset = %asset.name, sha256 = %actual_hex, "Update SHA-256 verified");
 
     on_progress(UpdateProgressEvent {
         phase: "installing".to_string(),
@@ -266,6 +267,24 @@ where
             dest_path.display()
         ))
     }
+}
+
+pub fn verify_update_checksum(
+    expected_sha256: Option<&str>,
+    actual_hex: &str,
+    asset_name: &str,
+) -> Result<(), String> {
+    let expected = expected_sha256.ok_or_else(|| {
+        format!(
+            "Refusing to install {asset_name}: SHA256SUMS.txt checksum is missing or unreadable."
+        )
+    })?;
+    if !actual_hex.eq_ignore_ascii_case(expected) {
+        return Err(format!(
+            "SHA-256 verification failed for {asset_name} (expected {expected}, got {actual_hex})"
+        ));
+    }
+    Ok(())
 }
 
 pub fn parse_sha256_for_asset(sums_text: &str, asset_name: &str) -> Option<String> {
@@ -321,5 +340,14 @@ mod tests {
             Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
         assert!(parse_sha256_for_asset(sums, "other.exe").is_none());
+    }
+
+    #[test]
+    fn p1_17_rejects_missing_or_mismatched_update_checksum() {
+        let valid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        assert!(verify_update_checksum(None, valid, "Synvero-setup.exe").is_err());
+        assert!(verify_update_checksum(Some(valid), other, "Synvero-setup.exe").is_err());
+        assert!(verify_update_checksum(Some(valid), valid, "Synvero-setup.exe").is_ok());
     }
 }

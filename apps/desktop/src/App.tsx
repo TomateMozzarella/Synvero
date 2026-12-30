@@ -378,14 +378,20 @@ export default function App() {
   const handleExecute = async (
     job: JobConfig,
     allowGuardedDeletions: boolean,
-    skipPaths?: string[]
+    skipPaths?: string[],
+    expectedPlanFingerprint?: string | null
   ) => {
     setExecutingJobId(job.id);
     setBannerError(null);
     setBannerInfo(null);
     setLastTransferErrors([]);
     try {
-      const res = await api.executeJob(job.id, allowGuardedDeletions, skipPaths);
+      const res = await api.executeJob(
+        job.id,
+        allowGuardedDeletions,
+        skipPaths,
+        expectedPlanFingerprint
+      );
       if (res.errors.length > 0) {
         setLastTransferErrors(res.errors);
       }
@@ -1225,7 +1231,12 @@ export default function App() {
           executing={executingJobId === activePreview.job.id}
           onClose={() => setActivePreview(null)}
           onExecute={(allowGuarded, skipPaths) =>
-            handleExecute(activePreview.job, allowGuarded, skipPaths)
+            handleExecute(
+              activePreview.job,
+              allowGuarded,
+              skipPaths,
+              activePreview.plan.fingerprint
+            )
           }
         />
       )}

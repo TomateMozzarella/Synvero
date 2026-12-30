@@ -40,11 +40,17 @@ export const api = {
       markerId: markerId ?? null,
     }),
   previewJob: (jobId: string) => invoke<SyncPlan>("preview_job", { jobId }),
-  executeJob: (jobId: string, allowGuardedDeletions: boolean, skipPaths?: string[]) =>
+  executeJob: (
+    jobId: string,
+    allowGuardedDeletions: boolean,
+    skipPaths?: string[],
+    expectedPlanFingerprint?: string | null
+  ) =>
     invoke<ExecutionResult>("execute_job", {
       jobId,
       allowGuardedDeletions,
       skipPaths: skipPaths && skipPaths.length > 0 ? skipPaths : null,
+      expectedPlanFingerprint: expectedPlanFingerprint ?? null,
     }),
   cancelJob: (jobId: string) => invoke<boolean>("cancel_job", { jobId }),
   listRuns: (jobId?: string | null, limit = 50) =>

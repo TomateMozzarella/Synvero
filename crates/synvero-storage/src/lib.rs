@@ -4,7 +4,7 @@ pub mod mock;
 pub mod sftp;
 pub mod webdav;
 
-pub use endpoint::{Endpoint, StorageError, TargetMarker};
+pub use endpoint::{Endpoint, EndpointCapabilities, StorageError, TargetMarker};
 pub use local::LocalEndpoint;
 pub use mock::MockEndpoint;
 pub use sftp::SftpEndpoint;

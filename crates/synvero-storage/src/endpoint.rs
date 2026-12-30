@@ -21,6 +21,25 @@ pub enum StorageError {
     Trash { path: String, message: String },
     #[error("entry not found: {0}")]
     NotFound(String),
+    #[error("unsupported storage operation: {0}")]
+    Unsupported(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndpointCapabilities {
+    pub supports_recycle_bin: bool,
+    pub supports_versioning: bool,
+    pub supports_rename: bool,
+}
+
+impl Default for EndpointCapabilities {
+    fn default() -> Self {
+        Self {
+            supports_recycle_bin: true,
+            supports_versioning: true,
+            supports_rename: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +51,28 @@ pub struct TargetMarker {
 /// Abstract storage endpoint implemented by local folders, SMB/UNC mounts,
 /// and future remote backends (SFTP, WebDAV) without changing the sync planner.
 pub trait Endpoint: Send + Sync {
+    /// Reports which deletion/versioning/rename capabilities this endpoint supports (P0-02).
+    fn capabilities(&self) -> EndpointCapabilities {
+        EndpointCapabilities::default()
+    }
+
+    /// Returns true if this endpoint can safely honor the requested `DeletionPolicy` (P0-02).
+    fn supports_deletion_policy(&self, policy: &DeletionPolicy) -> bool {
+        let caps = self.capabilities();
+        match policy {
+            DeletionPolicy::Permanent => true,
+            DeletionPolicy::RecycleBin => caps.supports_recycle_bin,
+            DeletionPolicy::Versioning { .. } | DeletionPolicy::StaggeredVersioning { .. } => {
+                caps.supports_versioning
+            }
+        }
+    }
+
+    /// If this endpoint points to a single file rather than a directory, returns its file name (P0-05).
+    fn is_single_file(&self) -> Option<String> {
+        None
+    }
+
     /// Checks reachability and optional target marker identity.
     fn probe(&self, expected_marker_id: Option<&str>, require_marker: bool) -> ProbeStatus;
 

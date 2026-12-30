@@ -189,7 +189,7 @@ impl SynveroService {
             synvero_core::ConflictResolution::KeepSource => {
                 if conflict.source_size.is_some() {
                     target_ep.archive_before_overwrite(rel, &job.deletion_policy)?;
-                    let (bytes, modified_ms) =
+                    let (bytes, modified_ms, hash) =
                         crate::executor::copy_between(&source_ep, &target_ep, rel, None)?;
                     self.db.upsert_baseline_entry(
                         &job.id,
@@ -197,7 +197,7 @@ impl SynveroService {
                             relative_path: rel.clone(),
                             size: bytes,
                             modified_ms,
-                            hash: None,
+                            hash: Some(hash),
                             synced_at_ms: now_ms,
                         },
                     )?;
@@ -209,7 +209,7 @@ impl SynveroService {
             synvero_core::ConflictResolution::KeepTarget => {
                 if conflict.target_size.is_some() {
                     source_ep.archive_before_overwrite(rel, &job.deletion_policy)?;
-                    let (bytes, modified_ms) =
+                    let (bytes, modified_ms, hash) =
                         crate::executor::copy_between(&target_ep, &source_ep, rel, None)?;
                     self.db.upsert_baseline_entry(
                         &job.id,
@@ -217,7 +217,7 @@ impl SynveroService {
                             relative_path: rel.clone(),
                             size: bytes,
                             modified_ms,
-                            hash: None,
+                            hash: Some(hash),
                             synced_at_ms: now_ms,
                         },
                     )?;
@@ -230,7 +230,7 @@ impl SynveroService {
                 match (conflict.source_size.is_some(), conflict.target_size.is_some()) {
                     (true, true) => {
                         let copy_path = crate::executor::conflict_copy_path(rel);
-                        let (t_bytes, t_mtime) = crate::executor::copy_between_to_path(
+                        let (t_bytes, t_mtime, t_hash) = crate::executor::copy_between_to_path(
                             &target_ep,
                             &source_ep,
                             rel,
@@ -244,7 +244,7 @@ impl SynveroService {
                             &copy_path,
                             None,
                         )?;
-                        let (s_bytes, s_mtime) =
+                        let (s_bytes, s_mtime, s_hash) =
                             crate::executor::copy_between(&source_ep, &target_ep, rel, None)?;
                         self.db.upsert_baseline_entry(
                             &job.id,
@@ -252,7 +252,7 @@ impl SynveroService {
                                 relative_path: rel.clone(),
                                 size: s_bytes,
                                 modified_ms: s_mtime,
-                                hash: None,
+                                hash: Some(s_hash),
                                 synced_at_ms: now_ms,
                             },
                         )?;
@@ -262,13 +262,13 @@ impl SynveroService {
                                 relative_path: copy_path,
                                 size: t_bytes,
                                 modified_ms: t_mtime,
-                                hash: None,
+                                hash: Some(t_hash),
                                 synced_at_ms: now_ms,
                             },
                         )?;
                     }
                     (true, false) => {
-                        let (bytes, modified_ms) =
+                        let (bytes, modified_ms, hash) =
                             crate::executor::copy_between(&source_ep, &target_ep, rel, None)?;
                         self.db.upsert_baseline_entry(
                             &job.id,
@@ -276,13 +276,13 @@ impl SynveroService {
                                 relative_path: rel.clone(),
                                 size: bytes,
                                 modified_ms,
-                                hash: None,
+                                hash: Some(hash),
                                 synced_at_ms: now_ms,
                             },
                         )?;
                     }
                     (false, true) => {
-                        let (bytes, modified_ms) =
+                        let (bytes, modified_ms, hash) =
                             crate::executor::copy_between(&target_ep, &source_ep, rel, None)?;
                         self.db.upsert_baseline_entry(
                             &job.id,
@@ -290,7 +290,7 @@ impl SynveroService {
                                 relative_path: rel.clone(),
                                 size: bytes,
                                 modified_ms,
-                                hash: None,
+                                hash: Some(hash),
                                 synced_at_ms: now_ms,
                             },
                         )?;
@@ -311,12 +311,23 @@ impl SynveroService {
             job.id = Uuid::new_v4().to_string();
         }
         let mut cfg = self.config_store.load()?;
+        let mut reset_baseline = false;
         if let Some(existing) = cfg.jobs.iter_mut().find(|j| j.id == job.id) {
+            if existing.source.path != job.source.path
+                || existing.target.path != job.target.path
+                || existing.source.expected_marker_id != job.source.expected_marker_id
+                || existing.target.expected_marker_id != job.target.expected_marker_id
+            {
+                reset_baseline = true;
+            }
             *existing = job.clone();
         } else {
             cfg.jobs.push(job.clone());
         }
         self.config_store.save(&cfg)?;
+        if reset_baseline {
+            self.db.clear_job_baseline(&job.id)?;
+        }
         Ok(job)
     }
 
@@ -385,15 +396,33 @@ impl SynveroService {
         cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         on_progress: Option<crate::executor::ProgressCallback>,
     ) -> Result<ExecutionResult, EngineError> {
+        self.execute_job_verified(
+            job_id,
+            allow_guarded_deletions,
+            skip_paths,
+            None,
+            cancel_flag,
+            on_progress,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_job_verified(
+        &self,
+        job_id: &str,
+        allow_guarded_deletions: bool,
+        skip_paths: &[String],
+        expected_plan_fingerprint: Option<&str>,
+        cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        on_progress: Option<crate::executor::ProgressCallback>,
+    ) -> Result<ExecutionResult, EngineError> {
         let job = self.find_job(job_id)?;
-        // Serialize concurrent jobs writing to the same target share or drive.
         let target_lock = self.lock_for_target(&job.target.path);
         let _guard = target_lock.lock().unwrap();
 
         let source_ep = crate::open_endpoint_resolved(&job.source.path, job.symlink_policy)?;
         let target_ep = crate::open_endpoint_resolved(&job.target.path, job.symlink_policy)?;
 
-        // Optional Wake-on-LAN if target is currently unreachable.
         if let Some(mac) = job.hooks.wol_mac.as_deref().filter(|s| !s.trim().is_empty()) {
             let probe = target_ep.probe(
                 job.target.expected_marker_id.as_deref(),
@@ -429,18 +458,19 @@ impl SynveroService {
             }
         }
 
-        let mut result = crate::executor::execute_with_endpoints_filtered(
+        let mut result = crate::executor::execute_with_endpoints_verified(
             &job,
             source_ep.as_ref(),
             target_ep.as_ref(),
             &self.db,
             allow_guarded_deletions,
             skip_paths,
+            expected_plan_fingerprint,
             cancel_flag.clone(),
             on_progress.clone(),
         );
 
-        // Multi-target fan-out: sync any configured extra targets after the primary target.
+        // Multi-target fan-out: extra targets never inherit a primary-target deletion-guard override.
         if let Ok(primary_exec) = &mut result {
             for extra in &job.extra_targets {
                 if extra.path.trim().is_empty() {
@@ -460,7 +490,7 @@ impl SynveroService {
                     source_ep.as_ref(),
                     extra_ep.as_ref(),
                     &self.db,
-                    allow_guarded_deletions,
+                    false,
                     skip_paths,
                     cancel_flag.clone(),
                     None,
@@ -705,10 +735,58 @@ impl SynveroService {
             raw_input
         };
 
-        let parsed: synvero_state::AppConfig =
+        let mut parsed: synvero_state::AppConfig =
             toml::from_str(toml_text).map_err(synvero_state::ConfigError::Parse)?;
         parsed.validate()?;
+
+        // P0-07: Sanitize imported jobs — never auto-enable background execution or run
+        // arbitrary shell hooks from an imported configuration file.
+        for job in &mut parsed.jobs {
+            job.enabled = false;
+            job.hooks.pre_sync_command = None;
+            job.hooks.post_sync_command = None;
+            job.hooks.on_error_command = None;
+        }
+
         let mut current = self.config_store.load()?;
+        let previous_endpoints: HashMap<String, (String, String, Option<String>, Option<String>)> =
+            current
+                .jobs
+                .iter()
+                .map(|j| {
+                    (
+                        j.id.clone(),
+                        (
+                            j.source.path.clone(),
+                            j.target.path.clone(),
+                            j.source.expected_marker_id.clone(),
+                            j.target.expected_marker_id.clone(),
+                        ),
+                    )
+                })
+                .collect();
+
+        let mut baselines_to_clear = Vec::new();
+        if matches!(
+            scope,
+            synvero_core::ConfigExportScope::All | synvero_core::ConfigExportScope::JobsOnly
+        ) {
+            for job in &parsed.jobs {
+                let changed = match previous_endpoints.get(&job.id) {
+                    Some((src, dst, sm, tm)) => {
+                        src != &job.source.path
+                            || dst != &job.target.path
+                            || sm != &job.source.expected_marker_id
+                            || tm != &job.target.expected_marker_id
+                    }
+                    None => true,
+                };
+                if changed {
+                    baselines_to_clear.push(job.id.clone());
+                }
+            }
+        }
+
         match scope {
             synvero_core::ConfigExportScope::All => {
                 current = parsed;
@@ -722,6 +800,9 @@ impl SynveroService {
         }
         let count = current.jobs.len();
         self.config_store.save(&current)?;
+        for job_id in baselines_to_clear {
+            self.db.clear_job_baseline(&job_id)?;
+        }
         Ok(count)
     }
 
@@ -879,5 +960,132 @@ mod tests {
         let dst_files: Vec<_> = fs::read_dir(&dst_dir).unwrap().flatten().collect();
         assert_eq!(src_files.len(), 2);
         assert_eq!(dst_files.len(), 2);
+    }
+
+    #[test]
+    fn p0_03_changing_target_path_clears_baseline_so_source_is_not_deleted() {
+        let root = tempdir().unwrap();
+        let data_dir = root.path().join("data");
+        let src_dir = root.path().join("src");
+        let dst_old = root.path().join("dst_old");
+        let dst_new = root.path().join("dst_new");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_old).unwrap();
+        fs::create_dir_all(&dst_new).unwrap();
+        fs::write(src_dir.join("precious.txt"), b"do not delete").unwrap();
+
+        let paths = AppPaths::from_portable_root(&data_dir, true).unwrap();
+        let svc = SynveroService::from_paths(paths).unwrap();
+        let mut job = svc
+            .upsert_job(JobConfig {
+                id: String::new(),
+                name: "TwoWayReset".into(),
+                source: EndpointConfig {
+                    path: src_dir.display().to_string(),
+                    expected_marker_id: None,
+                    require_marker: false,
+                },
+                target: EndpointConfig {
+                    path: dst_old.display().to_string(),
+                    expected_marker_id: None,
+                    require_marker: false,
+                },
+                extra_targets: Vec::new(),
+                mode: SyncMode::TwoWay,
+                custom_rules: None,
+                compare_method: CompareMethod::SizeAndTime,
+                symlink_policy: synvero_core::SymlinkPolicy::Ignore,
+                preserve_permissions: false,
+                filters: FilterConfig::default(),
+                deletion_guard: DeletionGuardConfig::default(),
+                deletion_policy: DeletionPolicy::default(),
+                transfer: TransferConfig::default(),
+                trigger: TriggerConfig::default(),
+                conflict_policy: ConflictPolicy::Manual,
+                hooks: synvero_core::HooksConfig::default(),
+                min_free_space_mb: 0,
+                detect_renames: true,
+                app_exit_process: None,
+                trigger_on_resume: false,
+                pause_on_battery: false,
+                timestamp_tolerance_secs: 2,
+                enabled: true,
+            })
+            .unwrap();
+
+        svc.execute_job(&job.id, false).unwrap();
+        assert_eq!(fs::read(dst_old.join("precious.txt")).unwrap(), b"do not delete");
+
+        job.target.path = dst_new.display().to_string();
+        svc.upsert_job(job.clone()).unwrap();
+
+        svc.execute_job(&job.id, false).unwrap();
+        assert_eq!(fs::read(src_dir.join("precious.txt")).unwrap(), b"do not delete");
+        assert_eq!(fs::read(dst_new.join("precious.txt")).unwrap(), b"do not delete");
+    }
+
+    #[test]
+    fn p0_07_config_import_disables_jobs_and_strips_shell_hooks() {
+        let root = tempdir().unwrap();
+        let data_dir = root.path().join("data");
+        let src_dir = root.path().join("src");
+        let dst_dir = root.path().join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+
+        let paths = AppPaths::from_portable_root(&data_dir, true).unwrap();
+        let svc = SynveroService::from_paths(paths).unwrap();
+        svc.upsert_job(JobConfig {
+            id: "hooked-job".into(),
+            name: "Hooked".into(),
+            source: EndpointConfig {
+                path: src_dir.display().to_string(),
+                expected_marker_id: None,
+                require_marker: false,
+            },
+            target: EndpointConfig {
+                path: dst_dir.display().to_string(),
+                expected_marker_id: None,
+                require_marker: false,
+            },
+            extra_targets: Vec::new(),
+            mode: SyncMode::Update,
+            custom_rules: None,
+            compare_method: CompareMethod::SizeAndTime,
+            symlink_policy: synvero_core::SymlinkPolicy::Ignore,
+            preserve_permissions: false,
+            filters: FilterConfig::default(),
+            deletion_guard: DeletionGuardConfig::default(),
+            deletion_policy: DeletionPolicy::default(),
+            transfer: TransferConfig::default(),
+            trigger: TriggerConfig::default(),
+            conflict_policy: ConflictPolicy::Manual,
+            hooks: synvero_core::HooksConfig {
+                pre_sync_command: Some("calc.exe".into()),
+                post_sync_command: Some("powershell -c whoami".into()),
+                on_error_command: Some("cmd /c dir".into()),
+                wol_mac: Some("AA:BB:CC:DD:EE:FF".into()),
+                wol_wait_secs: 10,
+            },
+            min_free_space_mb: 0,
+            detect_renames: true,
+            app_exit_process: None,
+            trigger_on_resume: false,
+            pause_on_battery: false,
+            timestamp_tolerance_secs: 2,
+            enabled: true,
+        })
+        .unwrap();
+
+        let exported = svc.export_config_toml().unwrap();
+        svc.import_config_toml(&exported).unwrap();
+
+        let jobs = svc.list_jobs().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert!(!jobs[0].enabled, "imported jobs must start disabled");
+        assert!(jobs[0].hooks.pre_sync_command.is_none());
+        assert!(jobs[0].hooks.post_sync_command.is_none());
+        assert!(jobs[0].hooks.on_error_command.is_none());
+        assert_eq!(jobs[0].hooks.wol_mac.as_deref(), Some("AA:BB:CC:DD:EE:FF"));
     }
 }

@@ -146,7 +146,7 @@ export type PlanSummary = { total_actions: number, files_to_copy: number, files_
 
 export type SafetyCheck = { blocked: boolean, reasons: Array<string>, delete_count: number, delete_percent: number, };
 
-export type SyncPlan = { job_id: string, mode: SyncMode, generated_at_ms: number, items: Array<PlanItem>, summary: PlanSummary, safety: SafetyCheck, };
+export type SyncPlan = { job_id: string, mode: SyncMode, generated_at_ms: number, fingerprint: string, items: Array<PlanItem>, summary: PlanSummary, safety: SafetyCheck, };
 
 export type RunStatus = "succeeded" | "partial_failure" | "blocked_by_safety" | "target_unavailable" | "failed";
 

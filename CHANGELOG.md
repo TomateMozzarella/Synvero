@@ -2,6 +2,22 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.16] - 2026-12-30
+
+### Security & Data Safety Hardening (Welle 1)
+- **Hash-Verified Rename Detection (`P0-01`):** `RenameOnTarget` now requires matching BLAKE3 content hashes on both source and target (lazily computed for equal-size candidates even in *Size & Time* mode), preventing unrelated files with identical size/mtime from being confused.
+- **Explicit Remote Deletion-Policy Enforcement (`P0-02`):** SFTP and WebDAV endpoints now declare explicit capabilities and abort pre-flight before touching any file if *Recycle Bin* or *Versioning* is configured on a backend that does not support it.
+- **Two-Way Baseline Reset on Endpoint/Marker Change (`P0-03`):** Changing a job's source/target path or identity marker automatically clears its stale baseline & conflict state so pointing a Two-Way job at a new or empty folder never triggers source deletions.
+- **Persistent BLAKE3 Baseline Hashes (`P0-04`):** Streaming `HashingReader` and atomic delta sync now persist real BLAKE3 content hashes into SQLite baselines, and `ContentHash` comparison checks hashes conservatively so equal-length same-mtime edits raise conflicts instead of silent deletions.
+- **Single-File Sync Isolation (`P0-05`):** Single-file endpoints reject unrelated relative paths (preventing `.synveroignore` from reading user files), reject invalid `dir -> single-file` combinations, and scope target scans strictly to the synced filename so *Mirror* never deletes unrelated files in a target folder.
+- **Preview-to-Execution Plan Integrity (`P0-06`):** `SyncPlan` now carries a deterministic BLAKE3 fingerprint verified before execution when confirming from Preview, recomputes full summary & deletion-guard safety after `skip_paths`, and never inherits primary deletion-guard overrides onto `extra_targets`.
+- **Safe Configuration Imports (`P0-07`):** Imported configurations (plain or encrypted) always disable imported jobs (`enabled = false`) and strip executable shell hooks (`pre_sync`, `post_sync`, `on_error`) so untrusted config files cannot trigger automatic command execution.
+- **Crash-Safe Atomic Delta Sync (`P0-08`):** Block-level delta sync now reconstructs into a unique sibling temp file, fsyncs, and atomically replaces the target (`MoveFileExW` on Windows / `rename` on Unix) instead of mutating the target file in place.
+- **Strict Version-Archive Pruning (`P0-09`):** Version retention pruning now validates strict timestamped archive suffixes (`YYYYMMDD-HHMMSS-mmm`) so similarly prefixed files can never delete each other's archived versions.
+- **Namespace-Aware WebDAV XML Parser (`P0-10`):** Replaced string-matching PROPFIND parsing with a strict `quick-xml` namespace-aware parser with per-propstat HTTP 2xx validation, truncation rejection, and directory cycle guards.
+- **Strictly Read-Only Scan & Preview (`P1-01`):** `LocalEndpoint::scan` no longer deletes `.synvero.tmp.*` files during scans; stale temp cleanup is now an explicit operation.
+- **Mandatory Updater SHA-256 Verification (`P1-17`):** In-app update installation now fails closed and deletes the downloaded file whenever `SHA256SUMS.txt` or a matching SHA-256 checksum is missing, unreadable, or mismatched.
+
 ## [0.9.15] - 2026-12-29
 
 ### Polished

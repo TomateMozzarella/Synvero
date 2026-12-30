@@ -240,6 +240,7 @@ pub async fn execute_job(
     job_id: String,
     allow_guarded_deletions: bool,
     skip_paths: Option<Vec<String>>,
+    expected_plan_fingerprint: Option<String>,
 ) -> Result<ExecutionResult, String> {
     let service = Arc::clone(&state.service);
     let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -259,10 +260,11 @@ pub async fn execute_job(
 
     let result = tokio::task::spawn_blocking(move || {
         service
-            .execute_job_with_options(
+            .execute_job_verified(
                 &job_id,
                 allow_guarded_deletions,
                 &skip_list,
+                expected_plan_fingerprint.as_deref(),
                 Some(cancel_flag),
                 Some(progress_cb),
             )

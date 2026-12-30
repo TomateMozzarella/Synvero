@@ -43,6 +43,19 @@ impl LocalEndpoint {
     fn resolve_relative(&self, relative_path: &str) -> Result<PathBuf, StorageError> {
         let normalized = normalize_relative_path(relative_path)?;
         if fs::metadata(&self.root).is_ok_and(|m| m.is_file()) {
+            // P0-05: A single-file endpoint may only resolve its own file name, never arbitrary
+            // relative paths like `.synveroignore` or sibling files.
+            let own_name = self
+                .root
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if normalized != own_name {
+                return Err(StorageError::NotFound(format!(
+                    "Single-file endpoint '{}' does not contain '{normalized}'",
+                    self.root.display()
+                )));
+            }
             return Ok(self.root.clone());
         }
         let mut full = self.root.clone();
@@ -50,6 +63,36 @@ impl LocalEndpoint {
             full.push(segment);
         }
         Ok(full)
+    }
+
+    /// P1-01: Explicitly cleans up orphaned `.synvero.tmp.*` transfer files older than `min_age`.
+    /// Kept separate from `scan()` so preview/scan operations remain strictly read-only.
+    pub fn cleanup_stale_temp_files(&self, min_age: Duration) -> usize {
+        if !fs::metadata(&self.root).is_ok_and(|m| m.is_dir()) {
+            return 0;
+        }
+        let mut removed = 0usize;
+        for dent in WalkDir::new(&self.root).follow_links(false).into_iter().flatten() {
+            if !dent.file_type().is_file() {
+                continue;
+            }
+            let file_name = dent.file_name().to_string_lossy();
+            if !file_name.starts_with(TEMP_FILE_PREFIX) {
+                continue;
+            }
+            if let Ok(meta) = dent.metadata() {
+                if let Ok(mtime) = meta.modified() {
+                    if SystemTime::now()
+                        .duration_since(mtime)
+                        .is_ok_and(|age| age >= min_age)
+                        && fs::remove_file(dent.path()).is_ok()
+                    {
+                        removed += 1;
+                    }
+                }
+            }
+        }
+        removed
     }
 
     fn read_marker(&self) -> Result<Option<TargetMarker>, StorageError> {
@@ -125,6 +168,17 @@ impl LocalEndpoint {
 }
 
 impl Endpoint for LocalEndpoint {
+    fn is_single_file(&self) -> Option<String> {
+        if fs::metadata(&self.root).is_ok_and(|m| m.is_file()) {
+            self.root
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        }
+    }
+
     fn probe(&self, expected_marker_id: Option<&str>, require_marker: bool) -> ProbeStatus {
         let meta = match fs::metadata(&self.root) {
             Ok(m) => m,
@@ -288,18 +342,7 @@ impl Endpoint for LocalEndpoint {
             let normalized = normalize_relative_path(&rel_str)?;
             let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
             if file_name.starts_with(TEMP_FILE_PREFIX) {
-                // Clean up orphaned temporary transfer files left behind by a crash or power loss
-                // once they are older than 1 hour (so active transfers are never touched).
-                if let Ok(meta) = dent.metadata() {
-                    if let Ok(mtime) = meta.modified() {
-                        if SystemTime::now()
-                            .duration_since(mtime)
-                            .is_ok_and(|age| age >= Duration::from_secs(3600))
-                        {
-                            let _ = fs::remove_file(dent.path());
-                        }
-                    }
-                }
+                // P1-01: Scan/preview is strictly read-only — skip temp files without deleting.
                 continue;
             }
             if is_internal_artifact(&normalized) || !filter.allows(&normalized) {
@@ -658,6 +701,28 @@ fn split_stem_and_ext(file_name: &str) -> (&str, Option<&str>) {
     }
 }
 
+fn is_valid_version_stamp(stamp: &str) -> bool {
+    // Expected format: YYYYMMDD-HHMMSS-mmm (19 chars) with optional `-N` collision suffix.
+    let base = match stamp.get(..19) {
+        Some(prefix) => prefix,
+        None => return false,
+    };
+    let bytes = base.as_bytes();
+    let valid_base = bytes[0..8].iter().all(u8::is_ascii_digit)
+        && bytes[8] == b'-'
+        && bytes[9..15].iter().all(u8::is_ascii_digit)
+        && bytes[15] == b'-'
+        && bytes[16..19].iter().all(u8::is_ascii_digit);
+    if !valid_base {
+        return false;
+    }
+    let rest = &stamp[19..];
+    rest.is_empty()
+        || rest
+            .strip_prefix('-')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn is_version_of(candidate: &str, stem: &str, ext: Option<&str>) -> bool {
     let Some(after_stem) = candidate.strip_prefix(stem) else {
         return false;
@@ -670,9 +735,9 @@ fn is_version_of(candidate: &str, stem: &str, ext: Option<&str>) -> bool {
             let suffix = format!(".{e}");
             after_dot
                 .strip_suffix(&suffix)
-                .is_some_and(|stamp| !stamp.is_empty())
+                .is_some_and(is_valid_version_stamp)
         }
-        None => !after_dot.is_empty(),
+        None => is_valid_version_stamp(after_dot),
     }
 }
 
@@ -1033,7 +1098,7 @@ mod tests {
     }
 
     #[test]
-    fn scan_cleans_up_stale_temp_files_only() {
+    fn p1_01_scan_is_read_only_and_explicit_cleanup_removes_stale_temps() {
         let dir = tempdir().unwrap();
         let endpoint = LocalEndpoint::new(dir.path());
 
@@ -1053,7 +1118,35 @@ mod tests {
         let filter = PathFilter::from_config(&FilterConfig::default()).unwrap();
         let entries = endpoint.scan(&filter, false).unwrap();
         assert!(entries.is_empty());
-        assert!(!stale.exists(), "stale .synvero.tmp.* should be cleaned up");
+        assert!(stale.exists(), "scan() must be strictly read-only");
         assert!(fresh.exists(), "fresh .synvero.tmp.* must remain untouched");
+
+        let removed = endpoint.cleanup_stale_temp_files(Duration::from_secs(3600));
+        assert_eq!(removed, 1);
+        assert!(!stale.exists(), "explicit cleanup removes stale temp files");
+        assert!(fresh.exists(), "fresh temp file remains untouched");
+    }
+
+    #[test]
+    fn p0_09_pruning_never_deletes_versions_of_similarly_named_files() {
+        assert!(is_version_of("report.20261230-101500-123.txt", "report", Some("txt")));
+        assert!(!is_version_of(
+            "report.final.20261230-101500-123.txt",
+            "report",
+            Some("txt")
+        ));
+        assert!(!is_version_of("report.v2.txt", "report", Some("txt")));
+    }
+
+    #[test]
+    fn p0_05_single_file_endpoint_rejects_unrelated_relative_paths() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("budget.xlsx");
+        fs::write(&file, b"*.xlsx\n").unwrap();
+
+        let ep = LocalEndpoint::new(&file);
+        assert_eq!(ep.is_single_file().as_deref(), Some("budget.xlsx"));
+        assert!(ep.open_read(".synveroignore").is_err());
+        assert!(ep.open_read("budget.xlsx").is_ok());
     }
 }

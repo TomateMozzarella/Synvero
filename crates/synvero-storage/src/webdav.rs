@@ -103,8 +103,12 @@ impl WebDavEndpoint {
         rel_dir: &str,
         filter: &PathFilter,
         compute_hash: bool,
+        visited_dirs: &mut std::collections::HashSet<String>,
         out: &mut BTreeMap<String, FileEntry>,
     ) -> Result<(), StorageError> {
+        if !visited_dirs.insert(rel_dir.to_string()) {
+            return Ok(());
+        }
         let url = if rel_dir.is_empty() {
             format!("{}/", self.base_url)
         } else {
@@ -131,12 +135,17 @@ impl WebDavEndpoint {
             })?;
 
         let xml = resp.into_string().map_err(|e| StorageError::Io {
-            path: url,
+            path: url.clone(),
             source: io::Error::other(e.to_string()),
         })?;
 
+        let parsed = parse_propfind_responses(&xml).map_err(|msg| StorageError::Io {
+            path: url,
+            source: io::Error::other(msg),
+        })?;
+
         let base_path = url_path_only(&self.base_url);
-        for item in parse_propfind_responses(&xml) {
+        for item in parsed {
             let decoded_href = pct_decode(&item.href);
             let rel_raw = decoded_href
                 .strip_prefix(&base_path)
@@ -153,7 +162,7 @@ impl WebDavEndpoint {
                 continue;
             }
             if item.is_collection {
-                self.propfind_recursive(&normalized, filter, compute_hash, out)?;
+                self.propfind_recursive(&normalized, filter, compute_hash, visited_dirs, out)?;
             } else if filter.allows(&normalized) {
                 let hash = if compute_hash {
                     let (mut reader, _) = self.open_read(&normalized)?;
@@ -182,6 +191,14 @@ impl WebDavEndpoint {
 }
 
 impl Endpoint for WebDavEndpoint {
+    fn capabilities(&self) -> crate::endpoint::EndpointCapabilities {
+        crate::endpoint::EndpointCapabilities {
+            supports_recycle_bin: false,
+            supports_versioning: false,
+            supports_rename: true,
+        }
+    }
+
     fn probe(&self, expected_marker_id: Option<&str>, require_marker: bool) -> ProbeStatus {
         let probe_url = format!("{}/", self.base_url);
         match self.req("PROPFIND", &probe_url).set("Depth", "0").call() {
@@ -238,7 +255,8 @@ impl Endpoint for WebDavEndpoint {
         compute_hash: bool,
     ) -> Result<BTreeMap<String, FileEntry>, StorageError> {
         let mut out = BTreeMap::new();
-        self.propfind_recursive("", filter, compute_hash, &mut out)?;
+        let mut visited_dirs = std::collections::HashSet::new();
+        self.propfind_recursive("", filter, compute_hash, &mut visited_dirs, &mut out)?;
         Ok(out)
     }
 
@@ -287,10 +305,17 @@ impl Endpoint for WebDavEndpoint {
 
     fn archive_before_overwrite(
         &self,
-        _relative_path: &str,
-        _policy: &DeletionPolicy,
+        relative_path: &str,
+        policy: &DeletionPolicy,
     ) -> Result<(), StorageError> {
-        Ok(())
+        match policy {
+            DeletionPolicy::Permanent => Ok(()),
+            DeletionPolicy::RecycleBin
+            | DeletionPolicy::Versioning { .. }
+            | DeletionPolicy::StaggeredVersioning { .. } => Err(StorageError::Unsupported(format!(
+                "WebDAV endpoint does not support archiving/versioning policy {policy:?} for '{relative_path}'."
+            ))),
+        }
     }
 
     fn delete_file(&self, relative_path: &str) -> Result<(), StorageError> {
@@ -327,64 +352,230 @@ struct DavItem {
     modified_ms: i64,
 }
 
-fn parse_propfind_responses(xml: &str) -> Vec<DavItem> {
-    let mut items = Vec::new();
-    let lower = xml.to_ascii_lowercase();
-    let mut pos = 0;
-    while let Some(rel_start) = lower[pos..].find("<d:response")
-        .or_else(|| lower[pos..].find("<response"))
-    {
-        let start = pos + rel_start;
-        let end = lower[start..]
-            .find("</d:response>")
-            .map(|i| start + i + "</d:response>".len())
-            .or_else(|| {
-                lower[start..]
-                    .find("</response>")
-                    .map(|i| start + i + "</response>".len())
-            })
-            .unwrap_or(xml.len());
-        let block = &xml[start..end];
-        let block_l = &lower[start..end];
-        pos = end;
-
-        let href = extract_tag_text(block, block_l, "href").unwrap_or_default();
-        if href.is_empty() {
-            continue;
-        }
-        let is_collection = block_l.contains("<d:collection") || block_l.contains("<collection");
-        let size = extract_tag_text(block, block_l, "getcontentlength")
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .unwrap_or(0);
-        let modified_ms = extract_tag_text(block, block_l, "getlastmodified")
-            .and_then(|s| DateTime::parse_from_rfc2822(s.trim()).ok())
-            .map(|dt| dt.timestamp_millis())
-            .unwrap_or(0);
-
-        items.push(DavItem {
-            href,
-            is_collection,
-            size,
-            modified_ms,
-        });
+fn is_dav_ns(res: quick_xml::name::ResolveResult<'_>) -> bool {
+    match res {
+        quick_xml::name::ResolveResult::Bound(ns) => ns.as_ref().eq_ignore_ascii_case("DAV:"),
+        quick_xml::name::ResolveResult::Unbound => true,
+        quick_xml::name::ResolveResult::Unknown(_) => false,
     }
-    items
 }
 
-fn extract_tag_text(orig: &str, lower: &str, tag: &str) -> Option<String> {
-    for prefix in [format!("<d:{tag}"), format!("<{tag}")] {
-        if let Some(start) = lower.find(&prefix) {
-            let after_open = lower[start..].find('>')? + start + 1;
-            let close_a = format!("</d:{tag}>");
-            let close_b = format!("</{tag}>");
-            let end = lower[after_open..]
-                .find(&close_a)
-                .or_else(|| lower[after_open..].find(&close_b))?
-                + after_open;
-            return Some(orig[after_open..end].trim().to_string());
-        }
+fn parse_http_status_code(status_line: &str) -> Option<u16> {
+    let mut parts = status_line.split_whitespace();
+    let proto = parts.next()?;
+    if !proto.to_ascii_uppercase().starts_with("HTTP/") {
+        return None;
     }
-    None
+    parts.next()?.parse::<u16>().ok()
+}
+
+/// Strict RFC 4918 namespace-aware PROPFIND XML parser (P0-10).
+/// Rejects malformed/truncated XML, missing `<multistatus>`, and non-2xx response statuses
+/// so an incomplete WebDAV listing can NEVER be misinterpreted as an empty directory.
+fn parse_propfind_responses(xml: &str) -> Result<Vec<DavItem>, String> {
+    use quick_xml::events::Event;
+    use quick_xml::NsReader;
+
+    let mut reader = NsReader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    reader.config_mut().check_end_names = true;
+
+    let mut buf = Vec::new();
+    let mut saw_multistatus = false;
+    let mut items = Vec::new();
+
+    let mut in_response = false;
+    let mut cur_href = String::new();
+    let mut cur_resp_status: Option<u16> = None;
+    let mut cur_has_ok_propstat = false;
+    let mut cur_is_collection = false;
+    let mut cur_size: u64 = 0;
+    let mut cur_modified_ms: i64 = 0;
+
+    let mut in_propstat = false;
+    let mut ps_status: Option<u16> = None;
+    let mut ps_is_collection = false;
+    let mut ps_size: Option<u64> = None;
+    let mut ps_modified_ms: Option<i64> = None;
+    let mut in_resourcetype = false;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum TextField {
+        None,
+        Href,
+        RespStatus,
+        PropstatStatus,
+        ContentLength,
+        LastModified,
+    }
+    let mut text_field = TextField::None;
+    let mut text_acc = String::new();
+
+    loop {
+        match reader.read_resolved_event_into(&mut buf) {
+            Ok((ns, Event::Start(e))) => {
+                if is_dav_ns(ns) {
+                    let local = e.local_name();
+                    let name = local.as_ref();
+                    if name.eq_ignore_ascii_case("multistatus") {
+                        saw_multistatus = true;
+                    } else if name.eq_ignore_ascii_case("response") {
+                        in_response = true;
+                        cur_href.clear();
+                        cur_resp_status = None;
+                        cur_has_ok_propstat = false;
+                        cur_is_collection = false;
+                        cur_size = 0;
+                        cur_modified_ms = 0;
+                    } else if in_response && name.eq_ignore_ascii_case("propstat") {
+                        in_propstat = true;
+                        ps_status = None;
+                        ps_is_collection = false;
+                        ps_size = None;
+                        ps_modified_ms = None;
+                    } else if in_propstat && name.eq_ignore_ascii_case("resourcetype") {
+                        in_resourcetype = true;
+                    } else if in_resourcetype && name.eq_ignore_ascii_case("collection") {
+                        ps_is_collection = true;
+                    } else if in_response && !in_propstat && name.eq_ignore_ascii_case("href") {
+                        text_field = TextField::Href;
+                        text_acc.clear();
+                    } else if in_response && !in_propstat && name.eq_ignore_ascii_case("status") {
+                        text_field = TextField::RespStatus;
+                        text_acc.clear();
+                    } else if in_propstat && name.eq_ignore_ascii_case("status") {
+                        text_field = TextField::PropstatStatus;
+                        text_acc.clear();
+                    } else if in_propstat && name.eq_ignore_ascii_case("getcontentlength") {
+                        text_field = TextField::ContentLength;
+                        text_acc.clear();
+                    } else if in_propstat && name.eq_ignore_ascii_case("getlastmodified") {
+                        text_field = TextField::LastModified;
+                        text_acc.clear();
+                    }
+                }
+            }
+            Ok((ns, Event::Empty(e))) => {
+                if is_dav_ns(ns) {
+                    let local = e.local_name();
+                    let name = local.as_ref();
+                    if name.eq_ignore_ascii_case("multistatus") {
+                        saw_multistatus = true;
+                    } else if in_resourcetype && name.eq_ignore_ascii_case("collection") {
+                        ps_is_collection = true;
+                    }
+                }
+            }
+            Ok((_, Event::Text(e))) => {
+                if text_field != TextField::None {
+                    text_acc.push_str(e.as_ref());
+                }
+            }
+            Ok((_, Event::GeneralRef(e))) => {
+                if text_field != TextField::None {
+                    if let Ok(Some(ch)) = e.resolve_char_ref() {
+                        text_acc.push(ch);
+                    } else {
+                        match e.as_ref() {
+                            "amp" => text_acc.push('&'),
+                            "lt" => text_acc.push('<'),
+                            "gt" => text_acc.push('>'),
+                            "quot" => text_acc.push('"'),
+                            "apos" => text_acc.push('\''),
+                            other => {
+                                text_acc.push('&');
+                                text_acc.push_str(other);
+                                text_acc.push(';');
+                            }
+                        }
+                    }
+                }
+            }
+            Ok((ns, Event::End(e))) => {
+                if is_dav_ns(ns) {
+                    let local = e.local_name();
+                    let name = local.as_ref();
+                    match text_field {
+                        TextField::Href if name.eq_ignore_ascii_case("href") => {
+                            cur_href = text_acc.trim().to_string();
+                            text_field = TextField::None;
+                        }
+                        TextField::RespStatus if name.eq_ignore_ascii_case("status") => {
+                            cur_resp_status = parse_http_status_code(text_acc.trim());
+                            text_field = TextField::None;
+                        }
+                        TextField::PropstatStatus if name.eq_ignore_ascii_case("status") => {
+                            ps_status = parse_http_status_code(text_acc.trim());
+                            text_field = TextField::None;
+                        }
+                        TextField::ContentLength if name.eq_ignore_ascii_case("getcontentlength") => {
+                            ps_size = text_acc.trim().parse::<u64>().ok();
+                            text_field = TextField::None;
+                        }
+                        TextField::LastModified if name.eq_ignore_ascii_case("getlastmodified") => {
+                            ps_modified_ms = DateTime::parse_from_rfc2822(text_acc.trim())
+                                .ok()
+                                .map(|dt| dt.timestamp_millis());
+                            text_field = TextField::None;
+                        }
+                        _ => {}
+                    }
+
+                    if name.eq_ignore_ascii_case("resourcetype") {
+                        in_resourcetype = false;
+                    } else if name.eq_ignore_ascii_case("propstat") {
+                        in_propstat = false;
+                        if ps_status.is_some_and(|code| (200..300).contains(&code)) {
+                            cur_has_ok_propstat = true;
+                            if ps_is_collection {
+                                cur_is_collection = true;
+                            }
+                            if let Some(sz) = ps_size {
+                                cur_size = sz;
+                            }
+                            if let Some(ms) = ps_modified_ms {
+                                cur_modified_ms = ms;
+                            }
+                        }
+                    } else if name.eq_ignore_ascii_case("response") {
+                        in_response = false;
+                        if let Some(code) = cur_resp_status {
+                            if !(200..300).contains(&code) {
+                                return Err(format!(
+                                    "WebDAV PROPFIND entry '{}' returned HTTP status {code}",
+                                    cur_href
+                                ));
+                            }
+                        } else if !cur_has_ok_propstat {
+                            return Err(format!(
+                                "WebDAV PROPFIND entry '{}' had no successful (2xx) propstat",
+                                cur_href
+                            ));
+                        }
+                        if cur_href.is_empty() {
+                            return Err("WebDAV PROPFIND <response> missing <href>".to_string());
+                        }
+                        items.push(DavItem {
+                            href: cur_href.clone(),
+                            is_collection: cur_is_collection,
+                            size: cur_size,
+                            modified_ms: cur_modified_ms,
+                        });
+                    }
+                }
+            }
+            Ok((_, Event::Eof)) => break,
+            Err(err) => return Err(format!("Malformed or truncated WebDAV XML: {err}")),
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    if !saw_multistatus || in_response || in_propstat {
+        return Err("Incomplete or invalid WebDAV <multistatus> XML response".to_string());
+    }
+
+    Ok(items)
 }
 
 /// Computes a deterministic OS Credential Manager lookup key for a WebDAV URI
@@ -544,5 +735,44 @@ mod tests {
             webdav_secret_key("webdavs://alice@NAS.local/remote.php/dav/files/alice/"),
             webdav_secret_key("https://alice:old@nas.local/remote.php/dav/files/alice")
         );
+    }
+
+    #[test]
+    fn p0_10_parses_arbitrary_dav_prefixes_and_rejects_partial_or_truncated_xml() {
+        let valid_ns0 = r#"<?xml version="1.0" encoding="utf-8"?>
+<ns0:multistatus xmlns:ns0="DAV:">
+  <ns0:response>
+    <ns0:href>/dav/docs/a&amp;b.txt</ns0:href>
+    <ns0:propstat>
+      <ns0:prop>
+        <ns0:resourcetype/>
+        <ns0:getcontentlength>42</ns0:getcontentlength>
+      </ns0:prop>
+      <ns0:status>HTTP/1.1 200 OK</ns0:status>
+    </ns0:propstat>
+  </ns0:response>
+</ns0:multistatus>"#;
+
+        let items = parse_propfind_responses(valid_ns0).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].href, "/dav/docs/a&b.txt");
+        assert_eq!(items[0].size, 42);
+        assert!(!items[0].is_collection);
+
+        // Truncated XML must fail instead of returning an empty listing:
+        let truncated = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/a.txt</d:href>"#;
+        assert!(parse_propfind_responses(truncated).is_err());
+
+        // Non-2xx response must fail:
+        let error_resp = r#"<d:multistatus xmlns:d="DAV:">
+  <d:response>
+    <d:href>/dav/secret.txt</d:href>
+    <d:propstat>
+      <d:prop/>
+      <d:status>HTTP/1.1 403 Forbidden</d:status>
+    </d:propstat>
+  </d:response>
+</d:multistatus>"#;
+        assert!(parse_propfind_responses(error_resp).is_err());
     }
 }
