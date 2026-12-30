@@ -2,6 +2,23 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.17] - 2026-12-30
+
+### Reliability, Concurrency & Data-Safety Hardening (Welle 2)
+- **Overlapping Roots, Safe Version Folders & Symlink-Escape Guard (`P1-02`):** Configuration validation now rejects identical or nested `source`/`target`/`extra_targets` paths and unsafe `version_dir` names; `LocalEndpoint::write_atomic` verifies that parent directories stay canonicalized inside the endpoint root; the Job Wizard blocks identical source/target paths.
+- **Deadlock-Free Canonical Endpoint Locking (`P1-03`):** Replaced per-target locking with sorted, deduplicated canonical locks across source, target, and extra targets (`with_endpoint_locks`) so overlapping or mirrored jobs can never deadlock or race.
+- **Safe `extra_targets` Fan-Out & Run Persistence (`P1-04`):** Restricted `extra_targets` fan-out strictly to forward-only modes (`Update`, `Mirror`, `AddOnly`), surfaced endpoint open errors instead of swallowing them, and persisted updated `RunRecord` outcomes to SQLite via `update_run_record`.
+- **Two-Way Baseline Upkeep & Pruning (`P1-05`):** Synchronized unchanged equal files are now recorded in the baseline on initial runs, and baseline entries deleted from both sides are pruned so stale baselines cannot distort future syncs.
+- **Propagated SQLite State Errors (`P1-06`):** Baseline and conflict write errors are now surfaced into run errors (`PartialFailure`) instead of silently ignored.
+- **Hardened Conflict Resolution (`P1-07`):** `resolve_conflict` now opens endpoints via the shared credential-aware factory, acquires canonical endpoint locks, verifies live source/target metadata against the recorded conflict (rejecting stale conflicts), and writes millisecond + random conflict copy filenames.
+- **Atomic Windows File Replacement (`P1-10`):** Replaced non-atomic `remove_file` + `rename` fallbacks in `LocalEndpoint` and `ConfigStore` with atomic `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
+- **Per-Side Deletion Guard & Free-Space Checks (`P1-14`):** `evaluate_safety_per_side` evaluates target and source deletions independently against their own total file counts (and catches 100% wipes even on small `< 5`-file folders); `min_free_space_mb` now checks the source side as well for `Restore` and `TwoWay` writes.
+- **Safe Config Schema Validation & Scoped Imports (`P1-15`):** Enforced `schema_version` bounds, rejected empty/comment-only TOML imports, and tagged partial exports with `export_scope` so importing jobs-only or settings-only bundles never wipes the omitted section.
+- **No Plaintext WebDAV Credentials & URI Password Stripping (`P1-16`):** Refused WebDAV Basic Auth over unencrypted `http://`/`webdav://` endpoints per RFC 7617 §4, and stripped inline URI passwords when exporting configs without secrets.
+- **Cooperative Cancellation & CLI Exit Codes (`P1-18`):** Added explicit `RunStatus::Cancelled`, cooperative mid-file cancellation via `CancellableReader`, gated `post_sync` hooks strictly on `RunStatus::Succeeded` with zero errors, and returned non-zero exit codes in `synvero-cli` (`2` for `PartialFailure`, `130` for `Cancelled`, `1` for other failures).
+- **Job Wizard Data Preservation (`P1-21`):** Editing existing jobs now preserves `0` retention days, custom versioning `folder_name`, `days_of_month`, source/extra endpoint markers, and `max_delete_count = 0`.
+- **Serialized Config Mutations (`P1-23`):** Added `ConfigStore::mutate` with an in-process mutex and cross-process `.toml.lock` file to eliminate read-modify-write lost updates between UI and daemon.
+
 ## [0.9.16] - 2026-12-30
 
 ### Security & Data Safety Hardening (Welle 1)

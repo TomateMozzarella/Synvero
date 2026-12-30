@@ -488,6 +488,7 @@ pub struct SyncPlan {
 pub enum RunStatus {
     Succeeded,
     PartialFailure,
+    Cancelled,
     BlockedBySafety,
     TargetUnavailable,
     Failed,

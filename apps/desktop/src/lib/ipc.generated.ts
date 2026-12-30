@@ -148,7 +148,7 @@ export type SafetyCheck = { blocked: boolean, reasons: Array<string>, delete_cou
 
 export type SyncPlan = { job_id: string, mode: SyncMode, generated_at_ms: number, fingerprint: string, items: Array<PlanItem>, summary: PlanSummary, safety: SafetyCheck, };
 
-export type RunStatus = "succeeded" | "partial_failure" | "blocked_by_safety" | "target_unavailable" | "failed";
+export type RunStatus = "succeeded" | "partial_failure" | "cancelled" | "blocked_by_safety" | "target_unavailable" | "failed";
 
 export type RunRecord = { id: string, job_id: string, job_name: string, mode: SyncMode, started_at_ms: number, finished_at_ms: number, status: RunStatus, files_copied: number, files_updated: number, files_deleted: number, bytes_transferred: number, error_count: number, message: string | null, };
 

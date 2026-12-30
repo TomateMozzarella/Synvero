@@ -6,7 +6,7 @@ use crate::model::{
     ActionKind, BaselineEntry, CompareMethod, ConflictKind, ConflictPolicy, CustomAction,
     FileEntry, JobConfig, PlanItem, PlanSummary, SyncMode, SyncPlan,
 };
-use crate::safety::evaluate_safety;
+use crate::safety::evaluate_safety_per_side;
 
 /// Pure, I/O-free sync planner supporting one-way modes (`Update`, `Mirror`, `AddOnly`,
 /// `Restore`), full 3-way bidirectional sync (`TwoWay`), and user-defined `Custom` rules.
@@ -143,14 +143,20 @@ pub fn build_plan(
     }
 
     summary.total_actions = items.len() as u32;
-    let total_reference_files = match job.mode {
-        SyncMode::TwoWay | SyncMode::Custom => source.len().max(target.len()),
-        _ => target.len(),
-    };
-    let safety = evaluate_safety(
+    let target_deletes = items
+        .iter()
+        .filter(|i| i.action == ActionKind::DeleteFromTarget)
+        .count() as u32;
+    let source_deletes = items
+        .iter()
+        .filter(|i| i.action == ActionKind::DeleteFromSource)
+        .count() as u32;
+    let safety = evaluate_safety_per_side(
         &job.deletion_guard,
-        summary.files_to_delete,
-        total_reference_files,
+        target_deletes,
+        target.len(),
+        source_deletes,
+        source.len(),
     );
 
     let fingerprint = compute_plan_fingerprint(&job.id, job.mode, &items);

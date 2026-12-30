@@ -89,6 +89,41 @@ pub trait Endpoint: Send + Sync {
     /// Opens a file for streaming read and returns `(reader, modified_ms)`.
     fn open_read(&self, relative_path: &str) -> Result<(Box<dyn Read + Send>, i64), StorageError>;
 
+    /// Lightweight metadata lookup `(size, modified_ms)` for a single file, if it exists (P1-07).
+    fn stat_file(&self, relative_path: &str) -> Result<Option<(u64, i64)>, StorageError> {
+        if let Some(local) = self.local_file_path(relative_path) {
+            return match std::fs::metadata(&local) {
+                Ok(meta) if meta.is_file() => {
+                    let ms = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    Ok(Some((meta.len(), ms)))
+                }
+                Ok(_) => Ok(None),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(source) => Err(StorageError::Io {
+                    path: local.display().to_string(),
+                    source,
+                }),
+            };
+        }
+        match self.open_read(relative_path) {
+            Ok((mut reader, modified_ms)) => {
+                let size = std::io::copy(&mut reader, &mut std::io::sink()).map_err(|source| {
+                    StorageError::Io {
+                        path: relative_path.to_string(),
+                        source,
+                    }
+                })?;
+                Ok(Some((size, modified_ms)))
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
     /// Atomically writes a stream to `relative_path` (temp file -> flush -> mtime -> rename).
     /// Returns the number of bytes written.
     fn write_atomic(

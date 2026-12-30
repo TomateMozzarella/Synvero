@@ -274,6 +274,35 @@ impl StateDb {
         Ok(())
     }
 
+    /// P1-04: Updates an already-recorded run (e.g. after multi-target fan-out aggregates results).
+    pub fn update_run_record(&self, record: &RunRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE run_history
+             SET finished_at_ms = ?2,
+                 status = ?3,
+                 files_copied = ?4,
+                 files_updated = ?5,
+                 files_deleted = ?6,
+                 bytes_transferred = ?7,
+                 error_count = ?8,
+                 message = ?9
+             WHERE id = ?1",
+            params![
+                record.id,
+                record.finished_at_ms,
+                status_to_str(record.status),
+                record.files_copied,
+                record.files_updated,
+                record.files_deleted,
+                record.bytes_transferred as i64,
+                record.error_count,
+                record.message,
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn list_runs(&self, job_id: Option<&str>, limit: usize) -> Result<Vec<RunRecord>, DbError> {
         let conn = self.conn.lock().unwrap();
         let mut records = Vec::new();
@@ -394,6 +423,7 @@ fn status_to_str(status: RunStatus) -> &'static str {
     match status {
         RunStatus::Succeeded => "succeeded",
         RunStatus::PartialFailure => "partial_failure",
+        RunStatus::Cancelled => "cancelled",
         RunStatus::BlockedBySafety => "blocked_by_safety",
         RunStatus::TargetUnavailable => "target_unavailable",
         RunStatus::Failed => "failed",
@@ -404,6 +434,7 @@ fn str_to_status(s: &str) -> RunStatus {
     match s {
         "succeeded" => RunStatus::Succeeded,
         "partial_failure" => RunStatus::PartialFailure,
+        "cancelled" => RunStatus::Cancelled,
         "blocked_by_safety" => RunStatus::BlockedBySafety,
         "target_unavailable" => RunStatus::TargetUnavailable,
         _ => RunStatus::Failed,

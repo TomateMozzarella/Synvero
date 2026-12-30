@@ -35,10 +35,13 @@ pub fn open_endpoint_with_secret(
 ) -> Result<Box<dyn Endpoint>, StorageError> {
     let trimmed = raw_path.trim();
     if is_webdav_uri(trimmed) {
-        return Ok(Box::new(WebDavEndpoint::from_uri_with_password(
-            trimmed,
-            webdav_password,
-        )));
+        let ep = WebDavEndpoint::from_uri_with_password(trimmed, webdav_password);
+        if ep.has_insecure_credentials() {
+            return Err(StorageError::Unsupported(
+                "Refusing to send WebDAV credentials over unencrypted http:// or webdav://. Use https:// or webdavs:// instead.".into(),
+            ));
+        }
+        return Ok(Box::new(ep));
     }
     if trimmed.starts_with("sftp://") {
         return Ok(Box::new(SftpEndpoint::from_uri(trimmed)?));
@@ -46,4 +49,25 @@ pub fn open_endpoint_with_secret(
     Ok(Box::new(
         LocalEndpoint::new(trimmed).with_symlink_policy(symlink_policy),
     ))
+}
+
+/// P1-16: Strips any inline `:password` segment from a URI (`scheme://user:pass@host/path` ->
+/// `scheme://user@host/path`) so secrets are never leaked in exported configuration files.
+pub fn strip_uri_password(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(scheme_idx) = trimmed.find("://") else {
+        return raw.to_string();
+    };
+    let scheme = &trimmed[..scheme_idx + 3];
+    let rest = &trimmed[scheme_idx + 3..];
+    let slash_idx = rest.find('/').unwrap_or(rest.len());
+    let authority = &rest[..slash_idx];
+    let path = &rest[slash_idx..];
+    let Some(at_idx) = authority.rfind('@') else {
+        return raw.to_string();
+    };
+    let creds = &authority[..at_idx];
+    let host = &authority[at_idx + 1..];
+    let user = creds.split(':').next().unwrap_or(creds);
+    format!("{scheme}{user}@{host}{path}")
 }

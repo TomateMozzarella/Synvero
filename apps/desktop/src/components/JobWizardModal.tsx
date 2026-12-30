@@ -237,10 +237,37 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
     return null;
   };
 
+  const parseNonNegativeInt = (raw: string | number, fallback: number): number => {
+    if (typeof raw === "number") {
+      return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : fallback;
+    }
+    const trimmed = raw.trim();
+    if (trimmed === "") return fallback;
+    const n = Number(trimmed);
+    if (!Number.isFinite(n) || n < 0) return fallback;
+    return Math.floor(n);
+  };
+
+  const normalizeForCompare = (raw: string): string =>
+    raw.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+
   const effectiveName = name.trim() || suggestJobName(sourcePath, targetPath);
+  const pathsIdentical =
+    sourcePath.trim().length > 0 &&
+    targetPath.trim().length > 0 &&
+    normalizeForCompare(sourcePath) === normalizeForCompare(targetPath);
   const canAdvance =
     step !== 0 ||
-    (effectiveName.length > 0 && sourcePath.trim().length > 0 && targetPath.trim().length > 0);
+    (effectiveName.length > 0 &&
+      sourcePath.trim().length > 0 &&
+      targetPath.trim().length > 0 &&
+      !pathsIdentical);
+
+  const existingVersionsFolder =
+    initialJob?.deletion_policy.policy === "versioning" ||
+    initialJob?.deletion_policy.policy === "staggered_versioning"
+      ? initialJob.deletion_policy.folder_name
+      : ".synvero-versions";
 
   const buildDeletionPolicy = (): DeletionPolicy => {
     if (policyType === "recycle_bin") return { policy: "recycle_bin" };
@@ -248,15 +275,15 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
     if (policyType === "staggered_versioning") {
       return {
         policy: "staggered_versioning",
-        folder_name: ".synvero-versions",
-        max_age_days: Math.max(0, Number(maxAgeDays) || 365),
+        folder_name: existingVersionsFolder || ".synvero-versions",
+        max_age_days: parseNonNegativeInt(maxAgeDays, 365),
       };
     }
     return {
       policy: "versioning",
-      folder_name: ".synvero-versions",
-      max_versions: Math.max(1, Number(maxVersions) || 5),
-      max_age_days: Math.max(0, Number(maxAgeDays) || 30),
+      folder_name: existingVersionsFolder || ".synvero-versions",
+      max_versions: Math.max(1, parseNonNegativeInt(maxVersions, 5)),
+      max_age_days: parseNonNegativeInt(maxAgeDays, 30),
     };
   };
 
@@ -273,24 +300,26 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
     if (triggerKind === "realtime") {
       return {
         kind: "realtime",
-        debounce_secs: Math.max(1, Number(debounceSecs) || 4),
-        fallback_scan_minutes: Math.max(0, Number(fallbackMinutes) || 0),
+        debounce_secs: Math.max(1, parseNonNegativeInt(debounceSecs, 4)),
+        fallback_scan_minutes: parseNonNegativeInt(fallbackMinutes, 0),
       };
     }
     if (triggerKind === "interval") {
       return {
         kind: "interval",
-        every_minutes: Math.max(1, Number(everyMinutes) || 30),
+        every_minutes: Math.max(1, parseNonNegativeInt(everyMinutes, 30)),
       };
     }
     if (triggerKind === "schedule") {
       const [hStr, mStr] = scheduleTime.split(":");
+      const preservedDaysOfMonth =
+        initialJob?.trigger.kind === "schedule" ? initialJob.trigger.days_of_month : [];
       return {
         kind: "schedule",
-        hour: Math.min(23, Math.max(0, Number(hStr) || 0)),
-        minute: Math.min(59, Math.max(0, Number(mStr) || 0)),
+        hour: Math.min(23, parseNonNegativeInt(hStr ?? "0", 0)),
+        minute: Math.min(59, parseNonNegativeInt(mStr ?? "0", 0)),
         days_of_week: scheduleWeekdays,
-        days_of_month: [],
+        days_of_month: preservedDaysOfMonth,
       };
     }
     return { kind: "manual" };
@@ -319,11 +348,16 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
         .split(/\r?\n/)
         .map((s) => s.trim())
         .filter(Boolean)
-        .map((path) => ({
-          path,
-          expected_marker_id: null,
-          require_marker: false,
-        }));
+        .map((path) => {
+          const existing = initialJob?.extra_targets.find((et) => et.path === path);
+          return (
+            existing ?? {
+              path,
+              expected_marker_id: null,
+              require_marker: false,
+            }
+          );
+        });
 
       const bw = Number(bandwidthKbps) || 0;
       const job: JobConfig = {
@@ -331,8 +365,8 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
         name: effectiveName,
         source: {
           path: sourcePath.trim(),
-          expected_marker_id: null,
-          require_marker: false,
+          expected_marker_id: initialJob?.source.expected_marker_id ?? null,
+          require_marker: initialJob?.source.require_marker ?? false,
         },
         target: {
           path: targetPath.trim(),
@@ -352,8 +386,8 @@ export function JobWizardModal({ language, initialJob, onClose, onSaved }: Props
         },
         deletion_guard: {
           enabled: guardEnabled,
-          max_delete_count: Number(maxDeleteCount) || 100,
-          max_delete_percent: Math.min(100, Math.max(1, Number(maxDeletePercent) || 20)),
+          max_delete_count: parseNonNegativeInt(maxDeleteCount, 100),
+          max_delete_percent: Math.min(100, Math.max(1, parseNonNegativeInt(maxDeletePercent, 20))),
         },
         deletion_policy: buildDeletionPolicy(),
         transfer: {

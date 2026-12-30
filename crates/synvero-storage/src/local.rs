@@ -95,6 +95,42 @@ impl LocalEndpoint {
         removed
     }
 
+    /// P1-02: Ensures that the nearest existing ancestor of `candidate` resolves inside `self.root`
+    /// so a symlinked directory inside the sync tree can never redirect writes outside the root.
+    fn ensure_path_within_root(&self, candidate: &Path) -> Result<(), StorageError> {
+        let base_root = if fs::metadata(&self.root).is_ok_and(|m| m.is_file()) {
+            self.root.parent().unwrap_or(&self.root)
+        } else {
+            &self.root
+        };
+        let Ok(canon_root) = fs::canonicalize(base_root) else {
+            return Ok(());
+        };
+        let mut probe = candidate;
+        loop {
+            if let Ok(canon_probe) = fs::canonicalize(probe) {
+                if !canon_probe.starts_with(&canon_root) {
+                    return Err(StorageError::Io {
+                        path: candidate.display().to_string(),
+                        source: io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            format!(
+                                "Path '{}' resolves outside endpoint root '{}'",
+                                canon_probe.display(),
+                                canon_root.display()
+                            ),
+                        ),
+                    });
+                }
+                return Ok(());
+            }
+            match probe.parent() {
+                Some(p) if p != probe => probe = p,
+                _ => return Ok(()),
+            }
+        }
+    }
+
     fn read_marker(&self) -> Result<Option<TargetMarker>, StorageError> {
         if fs::metadata(&self.root).is_ok_and(|m| m.is_file()) {
             return Ok(None);
@@ -409,10 +445,13 @@ impl Endpoint for LocalEndpoint {
     ) -> Result<u64, StorageError> {
         let target_path = self.resolve_relative(relative_path)?;
         let parent = target_path.parent().unwrap_or(&self.root);
+        // P1-02: Verify existing ancestor chain stays inside endpoint root before creating subdirs.
+        self.ensure_path_within_root(parent)?;
         fs::create_dir_all(parent).map_err(|source| StorageError::Io {
             path: parent.display().to_string(),
             source,
         })?;
+        self.ensure_path_within_root(parent)?;
 
         let temp_name = format!("{TEMP_FILE_PREFIX}{}", Uuid::new_v4());
         let temp_path = parent.join(temp_name);
@@ -859,16 +898,45 @@ fn strip_extended_prefix_for_shell(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+#[cfg(not(windows))]
 fn replace_file(temp_path: &Path, target_path: &Path) -> io::Result<()> {
-    match fs::rename(temp_path, target_path) {
-        Ok(()) => Ok(()),
-        #[cfg(windows)]
-        Err(_) if target_path.exists() => {
-            // Windows fs::rename can fail when destination exists and is read-only or locked briefly.
-            fs::remove_file(target_path)?;
-            fs::rename(temp_path, target_path)
-        }
-        Err(err) => Err(err),
+    fs::rename(temp_path, target_path)
+}
+
+#[cfg(windows)]
+fn replace_file(temp_path: &Path, target_path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            lpExistingFileName: *const u16,
+            lpNewFileName: *const u16,
+            dwFlags: u32,
+        ) -> i32;
+    }
+    let from_w: Vec<u16> = temp_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let to_w: Vec<u16> = target_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let ok = unsafe {
+        MoveFileExW(
+            from_w.as_ptr(),
+            to_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -1148,5 +1216,23 @@ mod tests {
         assert_eq!(ep.is_single_file().as_deref(), Some("budget.xlsx"));
         assert!(ep.open_read(".synveroignore").is_err());
         assert!(ep.open_read("budget.xlsx").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn p1_02_write_atomic_blocks_symlinked_parent_escape() {
+        let root_dir = tempdir().unwrap();
+        let outside_dir = tempdir().unwrap();
+        let link_path = root_dir.path().join("escaped");
+        std::os::unix::fs::symlink(outside_dir.path(), &link_path).unwrap();
+
+        let ep = LocalEndpoint::new(root_dir.path());
+        let mut cursor = io::Cursor::new(b"evil payload".as_slice());
+        let err = ep.write_atomic("escaped/pwn.txt", &mut cursor, 1_000).unwrap_err();
+        assert!(
+            err.to_string().contains("outside endpoint root"),
+            "expected outside-root rejection for symlinked parent escape, got: {err:?}"
+        );
+        assert!(!outside_dir.path().join("pwn.txt").exists());
     }
 }

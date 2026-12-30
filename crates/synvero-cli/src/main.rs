@@ -51,6 +51,7 @@ fn main() {
         }
     };
 
+    let mut exit_code: i32 = 0;
     let res = match cli.command {
         Command::Info => serde_json::to_string_pretty(&svc.app_info()).map_err(|e| e.to_string()),
         Command::List => svc
@@ -71,7 +72,16 @@ fn main() {
         } => svc
             .execute_job(&job_id, allow_guarded_deletions)
             .map_err(|e| e.to_string())
-            .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string())),
+            .and_then(|v| {
+                // P1-18: Never exit 0 when a sync was cancelled or had partial failures.
+                exit_code = match v.run.status {
+                    synvero_core::RunStatus::Succeeded if v.errors.is_empty() => 0,
+                    synvero_core::RunStatus::Cancelled => 130,
+                    synvero_core::RunStatus::PartialFailure => 2,
+                    _ => 1,
+                };
+                serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
+            }),
         Command::History { job, limit } => svc
             .list_runs(job.as_deref(), limit)
             .map_err(|e| e.to_string())
@@ -84,7 +94,12 @@ fn main() {
     };
 
     match res {
-        Ok(output) => println!("{output}"),
+        Ok(output) => {
+            println!("{output}");
+            if exit_code != 0 {
+                std::process::exit(exit_code);
+            }
+        }
         Err(err) => {
             eprintln!("error: {err}");
             std::process::exit(1);

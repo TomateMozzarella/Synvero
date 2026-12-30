@@ -40,6 +40,11 @@ impl WebDavEndpoint {
         }
     }
 
+    /// P1-16: Returns true if credentials were supplied for an unencrypted `http://`/`webdav://` URL.
+    pub fn has_insecure_credentials(&self) -> bool {
+        self.auth_header.is_some() && !self.base_url.to_ascii_lowercase().starts_with("https://")
+    }
+
     fn agent(&self) -> ureq::Agent {
         ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(30))
@@ -48,8 +53,11 @@ impl WebDavEndpoint {
 
     fn req(&self, method: &str, url: &str) -> ureq::Request {
         let mut r = self.agent().request(method, url);
+        // P1-16: Never transmit Basic Auth credentials over unencrypted HTTP (RFC 7617 §4).
         if let Some(ref auth) = self.auth_header {
-            r = r.set("Authorization", auth);
+            if url.to_ascii_lowercase().starts_with("https://") {
+                r = r.set("Authorization", auth);
+            }
         }
         r
     }
@@ -774,5 +782,45 @@ mod tests {
   </d:response>
 </d:multistatus>"#;
         assert!(parse_propfind_responses(error_resp).is_err());
+    }
+
+    #[test]
+    fn p1_16_rejects_plaintext_http_basic_auth_and_strips_uri_passwords() {
+        let insecure = WebDavEndpoint::from_uri("webdav://alice:secret@nas.local/dav");
+        assert!(insecure.has_insecure_credentials());
+        assert!(
+            crate::open_endpoint_with_secret(
+                "webdav://alice:secret@nas.local/dav",
+                synvero_core::SymlinkPolicy::Ignore,
+                None
+            )
+            .is_err(),
+            "plaintext webdav:// with credentials must be rejected"
+        );
+        assert!(
+            crate::open_endpoint_with_secret(
+                "http://alice@nas.local/dav",
+                synvero_core::SymlinkPolicy::Ignore,
+                Some("vault-pw")
+            )
+            .is_err(),
+            "plaintext http:// with vault password must be rejected"
+        );
+
+        let secure = WebDavEndpoint::from_uri("webdavs://alice:secret@nas.local/dav");
+        assert!(!secure.has_insecure_credentials());
+
+        assert_eq!(
+            crate::strip_uri_password("webdavs://alice:supersecret@nas.local/dav"),
+            "webdavs://alice@nas.local/dav"
+        );
+        assert_eq!(
+            crate::strip_uri_password("sftp://bob:p@ss@host.lan:2222/backup"),
+            "sftp://bob@host.lan:2222/backup"
+        );
+        assert_eq!(
+            crate::strip_uri_password(r"C:\Users\demo\Documents"),
+            r"C:\Users\demo\Documents"
+        );
     }
 }

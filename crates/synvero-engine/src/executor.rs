@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use synvero_core::{
-    build_plan, evaluate_safety, ActionKind, BaselineEntry, CompareMethod, ConflictKind,
+    build_plan, evaluate_safety_per_side, ActionKind, BaselineEntry, CompareMethod, ConflictKind,
     ConflictRecord, DeletionPolicy, ExecutionResult, FileEntry, FilterError, JobConfig, PathFilter,
     PlanItem, ProbeStatus, RunErrorItem, RunRecord, RunStatus, SafetyCheck, SyncPlan,
     SyncProgressEvent, TransferConfig,
@@ -132,14 +132,20 @@ fn populate_rename_candidate_hashes(
     }
 }
 
+struct PlanContext {
+    plan: SyncPlan,
+    source_entries: BTreeMap<String, FileEntry>,
+    target_entries: BTreeMap<String, FileEntry>,
+    baseline: BTreeMap<String, BaselineEntry>,
+}
+
 pub fn plan_with_endpoints(
     job: &JobConfig,
     source_ep: &dyn Endpoint,
     target_ep: &dyn Endpoint,
     db: &StateDb,
 ) -> Result<SyncPlan, EngineError> {
-    let (plan, _) = plan_with_endpoints_internal(job, source_ep, target_ep, db)?;
-    Ok(plan)
+    Ok(plan_with_endpoints_internal(job, source_ep, target_ep, db)?.plan)
 }
 
 fn plan_with_endpoints_internal(
@@ -147,7 +153,7 @@ fn plan_with_endpoints_internal(
     source_ep: &dyn Endpoint,
     target_ep: &dyn Endpoint,
     db: &StateDb,
-) -> Result<(SyncPlan, usize), EngineError> {
+) -> Result<PlanContext, EngineError> {
     let source_probe = source_ep.probe(
         job.source.expected_marker_id.as_deref(),
         job.source.require_marker,
@@ -217,9 +223,13 @@ fn plan_with_endpoints_internal(
     }
 
     let baseline = db.load_baseline(&job.id)?;
-    let target_total_files = target_entries.len();
     let plan = build_plan(job, &source_entries, &target_entries, &baseline);
-    Ok((plan, target_total_files))
+    Ok(PlanContext {
+        plan,
+        source_entries,
+        target_entries,
+        baseline,
+    })
 }
 
 #[derive(Default)]
@@ -313,31 +323,34 @@ pub fn execute_with_endpoints_verified(
     let started_instant = Instant::now();
     let run_id = Uuid::new_v4().to_string();
 
-    let (mut plan, target_total_files) =
-        match plan_with_endpoints_internal(job, source_ep, target_ep, db) {
-            Ok(p) => p,
-            Err(err @ EngineError::EndpointUnavailable { .. })
-            | Err(err @ EngineError::IdentityMismatch { .. }) => {
-                let record = RunRecord {
-                    id: run_id,
-                    job_id: job.id.clone(),
-                    job_name: job.name.clone(),
-                    mode: job.mode,
-                    started_at_ms,
-                    finished_at_ms: Utc::now().timestamp_millis(),
-                    status: RunStatus::TargetUnavailable,
-                    files_copied: 0,
-                    files_updated: 0,
-                    files_deleted: 0,
-                    bytes_transferred: 0,
-                    error_count: 1,
-                    message: Some(err.to_string()),
-                };
-                let _ = db.record_run(&record);
-                return Err(err);
-            }
-            Err(err) => return Err(err),
-        };
+    let ctx = match plan_with_endpoints_internal(job, source_ep, target_ep, db) {
+        Ok(c) => c,
+        Err(err @ EngineError::EndpointUnavailable { .. })
+        | Err(err @ EngineError::IdentityMismatch { .. }) => {
+            let record = RunRecord {
+                id: run_id,
+                job_id: job.id.clone(),
+                job_name: job.name.clone(),
+                mode: job.mode,
+                started_at_ms,
+                finished_at_ms: Utc::now().timestamp_millis(),
+                status: RunStatus::TargetUnavailable,
+                files_copied: 0,
+                files_updated: 0,
+                files_deleted: 0,
+                bytes_transferred: 0,
+                error_count: 1,
+                message: Some(err.to_string()),
+            };
+            let _ = db.record_run(&record);
+            return Err(err);
+        }
+        Err(err) => return Err(err),
+    };
+    let mut plan = ctx.plan;
+    let source_entries = ctx.source_entries;
+    let target_entries = ctx.target_entries;
+    let initial_baseline = ctx.baseline;
 
     // P0-06: If this execution was confirmed from a preview, ensure the live plan still matches.
     if let Some(expected) = expected_plan_fingerprint {
@@ -348,30 +361,48 @@ pub fn execute_with_endpoints_verified(
         }
     }
 
-    // P0-06: Recompute full summary & deletion safety guard after applying skip_paths.
+    // P0-06 & P1-14: Recompute full summary & per-side deletion safety guard after applying skip_paths.
     if !skip_paths.is_empty() {
         let skipped: HashSet<&str> = skip_paths.iter().map(String::as_str).collect();
         plan.items
             .retain(|item| !skipped.contains(item.relative_path.as_str()));
 
         let mut summary = synvero_core::PlanSummary::default();
+        let mut target_deletes = 0u32;
+        let mut source_deletes = 0u32;
         for item in &plan.items {
             match item.action {
-                ActionKind::CopyToTarget | ActionKind::CopyToSource => {
+                ActionKind::CopyToTarget => {
                     summary.files_to_copy += 1;
-                    summary.bytes_to_transfer += item.source_size.or(item.target_size).unwrap_or(0);
+                    summary.bytes_to_transfer += item.source_size.unwrap_or(0);
                 }
-                ActionKind::UpdateTarget
-                | ActionKind::UpdateSource
-                | ActionKind::KeepBoth => {
+                ActionKind::CopyToSource => {
+                    summary.files_to_copy += 1;
+                    summary.bytes_to_transfer += item.target_size.unwrap_or(0);
+                }
+                ActionKind::UpdateTarget => {
                     summary.files_to_update += 1;
-                    summary.bytes_to_transfer += item.source_size.or(item.target_size).unwrap_or(0);
+                    summary.bytes_to_transfer += item.source_size.unwrap_or(0);
+                }
+                ActionKind::UpdateSource => {
+                    summary.files_to_update += 1;
+                    summary.bytes_to_transfer += item.target_size.unwrap_or(0);
+                }
+                ActionKind::KeepBoth => {
+                    summary.files_to_update += 1;
+                    summary.bytes_to_transfer +=
+                        item.source_size.unwrap_or(0) + item.target_size.unwrap_or(0);
                 }
                 ActionKind::RenameOnTarget => {
-                    summary.files_to_update += 1;
+                    summary.files_to_rename += 1;
                 }
-                ActionKind::DeleteFromTarget | ActionKind::DeleteFromSource => {
+                ActionKind::DeleteFromTarget => {
                     summary.files_to_delete += 1;
+                    target_deletes += 1;
+                }
+                ActionKind::DeleteFromSource => {
+                    summary.files_to_delete += 1;
+                    source_deletes += 1;
                 }
                 ActionKind::Conflict => {
                     summary.conflicts_detected += 1;
@@ -380,10 +411,12 @@ pub fn execute_with_endpoints_verified(
         }
         summary.total_actions = plan.items.len() as u32;
         plan.summary = summary;
-        plan.safety = evaluate_safety(
+        plan.safety = evaluate_safety_per_side(
             &job.deletion_guard,
-            plan.summary.files_to_delete,
-            target_total_files,
+            target_deletes,
+            target_entries.len(),
+            source_deletes,
+            source_entries.len(),
         );
     }
 
@@ -468,32 +501,57 @@ pub fn execute_with_endpoints_verified(
         return Err(err);
     }
 
-    if job.min_free_space_mb > 0 && plan.summary.bytes_to_transfer > 0 {
-        if let Some(avail) = target_ep.available_space_bytes() {
-            let min_bytes = job.min_free_space_mb.saturating_mul(1024 * 1024);
-            let required = plan.summary.bytes_to_transfer.saturating_add(min_bytes);
-            if avail < required {
-                let err = EngineError::InsufficientDiskSpace {
-                    available_mb: avail / (1024 * 1024),
-                    required_mb: required.div_ceil(1024 * 1024),
-                };
-                let record = RunRecord {
-                    id: run_id,
-                    job_id: job.id.clone(),
-                    job_name: job.name.clone(),
-                    mode: job.mode,
-                    started_at_ms,
-                    finished_at_ms: Utc::now().timestamp_millis(),
-                    status: RunStatus::Failed,
-                    files_copied: 0,
-                    files_updated: 0,
-                    files_deleted: 0,
-                    bytes_transferred: 0,
-                    error_count: 1,
-                    message: Some(err.to_string()),
-                };
-                let _ = db.record_run(&record);
-                return Err(err);
+    // P1-14: Check free disk space on each side that will actually receive bytes (including Restore/TwoWay source writes).
+    if job.min_free_space_mb > 0 {
+        let min_bytes = job.min_free_space_mb.saturating_mul(1024 * 1024);
+        let bytes_to_target: u64 = plan
+            .items
+            .iter()
+            .map(|i| match i.action {
+                ActionKind::CopyToTarget | ActionKind::UpdateTarget => i.source_size.unwrap_or(0),
+                ActionKind::KeepBoth => i.source_size.unwrap_or(0) + i.target_size.unwrap_or(0),
+                _ => 0,
+            })
+            .sum();
+        let bytes_to_source: u64 = plan
+            .items
+            .iter()
+            .map(|i| match i.action {
+                ActionKind::CopyToSource | ActionKind::UpdateSource | ActionKind::KeepBoth => {
+                    i.target_size.unwrap_or(0)
+                }
+                _ => 0,
+            })
+            .sum();
+
+        for (ep, bytes_needed) in [(target_ep, bytes_to_target), (source_ep, bytes_to_source)] {
+            if bytes_needed > 0 {
+                if let Some(avail) = ep.available_space_bytes() {
+                    let required = bytes_needed.saturating_add(min_bytes);
+                    if avail < required {
+                        let err = EngineError::InsufficientDiskSpace {
+                            available_mb: avail / (1024 * 1024),
+                            required_mb: required.div_ceil(1024 * 1024),
+                        };
+                        let record = RunRecord {
+                            id: run_id,
+                            job_id: job.id.clone(),
+                            job_name: job.name.clone(),
+                            mode: job.mode,
+                            started_at_ms,
+                            finished_at_ms: Utc::now().timestamp_millis(),
+                            status: RunStatus::Failed,
+                            files_copied: 0,
+                            files_updated: 0,
+                            files_deleted: 0,
+                            bytes_transferred: 0,
+                            error_count: 1,
+                            message: Some(err.to_string()),
+                        };
+                        let _ = db.record_run(&record);
+                        return Err(err);
+                    }
+                }
             }
         }
     }
@@ -559,6 +617,7 @@ pub fn execute_with_endpoints_verified(
                     target_ep,
                     db,
                     limiter_clone.as_ref(),
+                    cancel_clone.as_ref(),
                     counters_ref,
                 );
                 let done = completed_ref.fetch_add(1, Ordering::Relaxed) + 1;
@@ -590,9 +649,62 @@ pub fn execute_with_endpoints_verified(
         .as_ref()
         .is_some_and(|flag| flag.load(Ordering::Relaxed));
 
-    let finished = counters.into_inner().unwrap();
+    let mut finished = counters.into_inner().unwrap();
+
+    // P1-05: On a complete, uncancelled, error-free run without skipped items, maintain baseline
+    // entries for equal unchanged files and prune entries confirmed deleted on both sides.
+    if !was_cancelled && finished.errors.is_empty() && skip_paths.is_empty() {
+        let now_ms = Utc::now().timestamp_millis();
+        let planned_paths: HashSet<&str> = plan
+            .items
+            .iter()
+            .map(|i| i.relative_path.as_str())
+            .collect();
+
+        for (rel_path, src_entry) in &source_entries {
+            if planned_paths.contains(rel_path.as_str()) {
+                continue;
+            }
+            if target_entries.contains_key(rel_path) && !initial_baseline.contains_key(rel_path) {
+                let hash = src_entry
+                    .hash
+                    .clone()
+                    .or_else(|| compute_endpoint_blake3(source_ep, rel_path));
+                if let Err(err) = db.upsert_baseline_entry(
+                    &job.id,
+                    &BaselineEntry {
+                        relative_path: rel_path.clone(),
+                        size: src_entry.size,
+                        modified_ms: src_entry.modified_ms,
+                        hash,
+                        synced_at_ms: now_ms,
+                    },
+                ) {
+                    finished.errors.push(RunErrorItem {
+                        relative_path: rel_path.clone(),
+                        message: format!("Failed to persist baseline entry: {err}"),
+                    });
+                }
+            }
+        }
+
+        for rel_path in initial_baseline.keys() {
+            if planned_paths.contains(rel_path.as_str()) {
+                continue;
+            }
+            if !source_entries.contains_key(rel_path) && !target_entries.contains_key(rel_path) {
+                if let Err(err) = db.delete_baseline_entry(&job.id, rel_path) {
+                    finished.errors.push(RunErrorItem {
+                        relative_path: rel_path.clone(),
+                        message: format!("Failed to prune deleted baseline entry: {err}"),
+                    });
+                }
+            }
+        }
+    }
+
     let status = if was_cancelled {
-        RunStatus::PartialFailure
+        RunStatus::Cancelled
     } else if finished.errors.is_empty() {
         RunStatus::Succeeded
     } else {
@@ -631,6 +743,7 @@ pub fn execute_with_endpoints_verified(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_single_item(
     job: &JobConfig,
     item: &PlanItem,
@@ -638,6 +751,7 @@ fn execute_single_item(
     target_ep: &dyn Endpoint,
     db: &StateDb,
     limiter: Option<&Arc<BandwidthLimiter>>,
+    cancel_flag: Option<&Arc<AtomicBool>>,
     counters: &Mutex<ExecutionCounters>,
 ) {
     let now_ms = Utc::now().timestamp_millis();
@@ -655,11 +769,12 @@ fn execute_single_item(
                     is_update,
                     job,
                     limiter.cloned(),
+                    cancel_flag.cloned(),
                 )
             };
-            match run_with_retry(&job.transfer, op) {
+            match run_with_retry(&job.transfer, cancel_flag, op) {
                 Ok((bytes_written, file_size, modified_ms, hash)) => {
-                    let _ = db.upsert_baseline_entry(
+                    if let Err(err) = db.upsert_baseline_entry(
                         &job.id,
                         &BaselineEntry {
                             relative_path: item.relative_path.clone(),
@@ -668,7 +783,13 @@ fn execute_single_item(
                             hash,
                             synced_at_ms: now_ms,
                         },
-                    );
+                    ) {
+                        counters.lock().unwrap().errors.push(RunErrorItem {
+                            relative_path: item.relative_path.clone(),
+                            message: format!("Failed to persist baseline state: {err}"),
+                        });
+                        return;
+                    }
                     let mut c = counters.lock().unwrap();
                     c.bytes_transferred += bytes_written;
                     if is_update {
@@ -687,9 +808,15 @@ fn execute_single_item(
         }
         ActionKind::DeleteFromTarget => {
             let op = || target_ep.delete_with_policy(&item.relative_path, &job.deletion_policy);
-            match run_with_retry(&job.transfer, op) {
+            match run_with_retry(&job.transfer, cancel_flag, op) {
                 Ok(()) => {
-                    let _ = db.delete_baseline_entry(&job.id, &item.relative_path);
+                    if let Err(err) = db.delete_baseline_entry(&job.id, &item.relative_path) {
+                        counters.lock().unwrap().errors.push(RunErrorItem {
+                            relative_path: item.relative_path.clone(),
+                            message: format!("Failed to remove baseline entry: {err}"),
+                        });
+                        return;
+                    }
                     counters.lock().unwrap().files_deleted += 1;
                 }
                 Err(err) => {
@@ -713,11 +840,12 @@ fn execute_single_item(
                     is_update,
                     job,
                     limiter.cloned(),
+                    cancel_flag.cloned(),
                 )
             };
-            match run_with_retry(&job.transfer, op) {
+            match run_with_retry(&job.transfer, cancel_flag, op) {
                 Ok((bytes_written, file_size, modified_ms, hash)) => {
-                    let _ = db.upsert_baseline_entry(
+                    if let Err(err) = db.upsert_baseline_entry(
                         &job.id,
                         &BaselineEntry {
                             relative_path: item.relative_path.clone(),
@@ -726,7 +854,13 @@ fn execute_single_item(
                             hash,
                             synced_at_ms: now_ms,
                         },
-                    );
+                    ) {
+                        counters.lock().unwrap().errors.push(RunErrorItem {
+                            relative_path: item.relative_path.clone(),
+                            message: format!("Failed to persist baseline state: {err}"),
+                        });
+                        return;
+                    }
                     let mut c = counters.lock().unwrap();
                     c.bytes_transferred += bytes_written;
                     if is_update {
@@ -746,11 +880,17 @@ fn execute_single_item(
         ActionKind::RenameOnTarget => {
             if let Some(from) = &item.from_relative_path {
                 let op = || target_ep.rename_file(from, &item.relative_path);
-                match run_with_retry(&job.transfer, op) {
+                match run_with_retry(&job.transfer, cancel_flag, op) {
                     Ok(()) => {
                         let hash = compute_endpoint_blake3(source_ep, &item.relative_path);
-                        let _ = db.delete_baseline_entry(&job.id, from);
-                        let _ = db.upsert_baseline_entry(
+                        if let Err(err) = db.delete_baseline_entry(&job.id, from) {
+                            counters.lock().unwrap().errors.push(RunErrorItem {
+                                relative_path: item.relative_path.clone(),
+                                message: format!("Failed to remove renamed baseline entry: {err}"),
+                            });
+                            return;
+                        }
+                        if let Err(err) = db.upsert_baseline_entry(
                             &job.id,
                             &BaselineEntry {
                                 relative_path: item.relative_path.clone(),
@@ -759,7 +899,13 @@ fn execute_single_item(
                                 hash,
                                 synced_at_ms: now_ms,
                             },
-                        );
+                        ) {
+                            counters.lock().unwrap().errors.push(RunErrorItem {
+                                relative_path: item.relative_path.clone(),
+                                message: format!("Failed to persist renamed baseline entry: {err}"),
+                            });
+                            return;
+                        }
                         counters.lock().unwrap().files_updated += 1;
                     }
                     Err(err) => {
@@ -773,9 +919,15 @@ fn execute_single_item(
         }
         ActionKind::DeleteFromSource => {
             let op = || source_ep.delete_with_policy(&item.relative_path, &job.deletion_policy);
-            match run_with_retry(&job.transfer, op) {
+            match run_with_retry(&job.transfer, cancel_flag, op) {
                 Ok(()) => {
-                    let _ = db.delete_baseline_entry(&job.id, &item.relative_path);
+                    if let Err(err) = db.delete_baseline_entry(&job.id, &item.relative_path) {
+                        counters.lock().unwrap().errors.push(RunErrorItem {
+                            relative_path: item.relative_path.clone(),
+                            message: format!("Failed to remove baseline entry: {err}"),
+                        });
+                        return;
+                    }
                     counters.lock().unwrap().files_deleted += 1;
                 }
                 Err(err) => {
@@ -790,27 +942,35 @@ fn execute_single_item(
             type KeepBothResult = (u64, i64, String, String, u64, i64, String);
             let op = || -> Result<KeepBothResult, StorageError> {
                 let copy_path = conflict_copy_path(&item.relative_path);
-                let (t_bytes, t_mtime, t_hash) = copy_between_to_path(
+                let (t_bytes, t_mtime, t_hash) = copy_between_to_path_cancellable(
                     target_ep,
                     source_ep,
                     &item.relative_path,
                     &copy_path,
                     limiter.cloned(),
+                    cancel_flag.cloned(),
                 )?;
-                let _ = copy_between_to_path(
+                let _ = copy_between_to_path_cancellable(
                     target_ep,
                     target_ep,
                     &item.relative_path,
                     &copy_path,
                     limiter.cloned(),
+                    cancel_flag.cloned(),
                 )?;
-                let (s_bytes, s_mtime, s_hash) =
-                    copy_between(source_ep, target_ep, &item.relative_path, limiter.cloned())?;
+                let (s_bytes, s_mtime, s_hash) = copy_between_to_path_cancellable(
+                    source_ep,
+                    target_ep,
+                    &item.relative_path,
+                    &item.relative_path,
+                    limiter.cloned(),
+                    cancel_flag.cloned(),
+                )?;
                 Ok((s_bytes, s_mtime, s_hash, copy_path, t_bytes, t_mtime, t_hash))
             };
-            match run_with_retry(&job.transfer, op) {
+            match run_with_retry(&job.transfer, cancel_flag, op) {
                 Ok((s_bytes, s_mtime, s_hash, copy_path, t_bytes, t_mtime, t_hash)) => {
-                    let _ = db.upsert_baseline_entry(
+                    if let Err(err) = db.upsert_baseline_entry(
                         &job.id,
                         &BaselineEntry {
                             relative_path: item.relative_path.clone(),
@@ -819,8 +979,14 @@ fn execute_single_item(
                             hash: Some(s_hash),
                             synced_at_ms: now_ms,
                         },
-                    );
-                    let _ = db.upsert_baseline_entry(
+                    ) {
+                        counters.lock().unwrap().errors.push(RunErrorItem {
+                            relative_path: item.relative_path.clone(),
+                            message: format!("Failed to persist baseline state: {err}"),
+                        });
+                        return;
+                    }
+                    if let Err(err) = db.upsert_baseline_entry(
                         &job.id,
                         &BaselineEntry {
                             relative_path: copy_path,
@@ -829,7 +995,13 @@ fn execute_single_item(
                             hash: Some(t_hash),
                             synced_at_ms: now_ms,
                         },
-                    );
+                    ) {
+                        counters.lock().unwrap().errors.push(RunErrorItem {
+                            relative_path: item.relative_path.clone(),
+                            message: format!("Failed to persist conflict-copy baseline state: {err}"),
+                        });
+                        return;
+                    }
                     let mut c = counters.lock().unwrap();
                     c.bytes_transferred += s_bytes + t_bytes;
                     c.files_updated += 1;
@@ -855,26 +1027,55 @@ fn execute_single_item(
                 target_modified_ms: item.target_modified_ms,
                 detected_at_ms: now_ms,
             };
-            let _ = db.upsert_conflict(&record);
+            if let Err(err) = db.upsert_conflict(&record) {
+                counters.lock().unwrap().errors.push(RunErrorItem {
+                    relative_path: item.relative_path.clone(),
+                    message: format!("Failed to record conflict in state DB: {err}"),
+                });
+            }
         }
     }
 }
 
+/// P1-07: Millisecond timestamp + unique 4-char suffix prevents collisions when resolving
+/// multiple conflicts within the same second.
 pub fn conflict_copy_path(relative_path: &str) -> String {
-    let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f");
+    let suffix = &Uuid::new_v4().simple().to_string()[..4];
     let (dir, name) = match relative_path.rsplit_once('/') {
         Some((d, f)) => (Some(d), f),
         None => (None, relative_path),
     };
     let copy_name = match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
-            format!("{stem}.conflict-{stamp}.{ext}")
+            format!("{stem}.conflict-{stamp}-{suffix}.{ext}")
         }
-        _ => format!("{name}.conflict-{stamp}"),
+        _ => format!("{name}.conflict-{stamp}-{suffix}"),
     };
     match dir {
         Some(d) => format!("{d}/{copy_name}"),
         None => copy_name,
+    }
+}
+
+struct CancellableReader<R> {
+    inner: R,
+    cancel_flag: Option<Arc<AtomicBool>>,
+}
+
+impl<R: Read> Read for CancellableReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self
+            .cancel_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return Err(std::io::Error::new(
+                ErrorKind::Interrupted,
+                "sync cancelled by user",
+            ));
+        }
+        self.inner.read(buf)
     }
 }
 
@@ -906,6 +1107,26 @@ impl<R: Read> Read for HashingReader<R> {
     }
 }
 
+pub(crate) fn copy_between_to_path_cancellable(
+    from: &dyn Endpoint,
+    to: &dyn Endpoint,
+    src_relative_path: &str,
+    dst_relative_path: &str,
+    limiter: Option<Arc<BandwidthLimiter>>,
+    cancel_flag: Option<Arc<AtomicBool>>,
+) -> Result<(u64, i64, String), StorageError> {
+    let (reader, modified_ms) = from.open_read(src_relative_path)?;
+    let cancellable = CancellableReader {
+        inner: reader,
+        cancel_flag,
+    };
+    let throttled = ThrottledReader::new(cancellable, limiter);
+    let mut hashing = HashingReader::new(throttled);
+    let bytes = to.write_atomic(dst_relative_path, &mut hashing, modified_ms)?;
+    let hash_hex = hashing.finalize_hex();
+    Ok((bytes, modified_ms, hash_hex))
+}
+
 pub(crate) fn copy_between_to_path(
     from: &dyn Endpoint,
     to: &dyn Endpoint,
@@ -913,12 +1134,7 @@ pub(crate) fn copy_between_to_path(
     dst_relative_path: &str,
     limiter: Option<Arc<BandwidthLimiter>>,
 ) -> Result<(u64, i64, String), StorageError> {
-    let (reader, modified_ms) = from.open_read(src_relative_path)?;
-    let throttled = ThrottledReader::new(reader, limiter);
-    let mut hashing = HashingReader::new(throttled);
-    let bytes = to.write_atomic(dst_relative_path, &mut hashing, modified_ms)?;
-    let hash_hex = hashing.finalize_hex();
-    Ok((bytes, modified_ms, hash_hex))
+    copy_between_to_path_cancellable(from, to, src_relative_path, dst_relative_path, limiter, None)
 }
 
 pub(crate) fn copy_between(
@@ -943,6 +1159,7 @@ fn transfer_file_with_options(
     is_update: bool,
     job: &JobConfig,
     limiter: Option<Arc<BandwidthLimiter>>,
+    cancel_flag: Option<Arc<AtomicBool>>,
 ) -> Result<(u64, u64, i64, Option<String>), StorageError> {
     if job.symlink_policy == synvero_core::SymlinkPolicy::CopyLink {
         if let Some(link_target) = from.read_symlink(relative_path)? {
@@ -1009,7 +1226,14 @@ fn transfer_file_with_options(
         }
     }
 
-    let (bytes, modified_ms, hash_hex) = copy_between(from, to, relative_path, limiter)?;
+    let (bytes, modified_ms, hash_hex) = copy_between_to_path_cancellable(
+        from,
+        to,
+        relative_path,
+        relative_path,
+        limiter,
+        cancel_flag,
+    )?;
     if job.preserve_permissions {
         if let Ok(Some(mode)) = from.read_permissions(relative_path) {
             let _ = to.write_permissions(relative_path, mode);
@@ -1037,15 +1261,29 @@ fn is_retryable(err: &StorageError) -> bool {
     }
 }
 
-fn run_with_retry<T, F>(transfer: &TransferConfig, mut op: F) -> Result<T, StorageError>
+fn run_with_retry<T, F>(
+    transfer: &TransferConfig,
+    cancel_flag: Option<&Arc<AtomicBool>>,
+    mut op: F,
+) -> Result<T, StorageError>
 where
     F: FnMut() -> Result<T, StorageError>,
 {
     let mut attempt = 0u32;
     loop {
+        if cancel_flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(StorageError::Io {
+                path: "<cancelled>".into(),
+                source: std::io::Error::new(ErrorKind::Interrupted, "sync cancelled by user"),
+            });
+        }
         match op() {
             Ok(val) => return Ok(val),
-            Err(err) if attempt < transfer.max_retries && is_retryable(&err) => {
+            Err(err)
+                if attempt < transfer.max_retries
+                    && is_retryable(&err)
+                    && !cancel_flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) =>
+            {
                 let factor = 1u64.checked_shl(attempt.min(5)).unwrap_or(32);
                 let delay = Duration::from_millis(transfer.retry_delay_ms.saturating_mul(factor));
                 std::thread::sleep(delay);
@@ -1417,5 +1655,60 @@ mod tests {
         assert!(matches!(err, EngineError::PlanChanged(_)));
         assert!(dst.get_file("a.txt").is_none());
         assert!(dst.get_file("b.txt").is_none());
+    }
+
+    #[test]
+    fn p1_05_upkeeps_baseline_for_equal_trees_and_prunes_both_deleted() {
+        let src = MockEndpoint::new();
+        let dst = MockEndpoint::new();
+        src.insert_file("same.txt", b"identical".to_vec(), 20_000);
+        dst.insert_file("same.txt", b"identical".to_vec(), 20_000);
+
+        let db = StateDb::open_in_memory().unwrap();
+        let job = test_job(SyncMode::TwoWay, false);
+
+        // First Two-Way run on already-equal trees must still populate baseline!
+        let r1 = execute_with_endpoints(&job, &src, &dst, &db, false).unwrap();
+        assert_eq!(r1.run.status, RunStatus::Succeeded);
+        let bl1 = db.load_baseline(&job.id).unwrap();
+        assert!(bl1.contains_key("same.txt"), "equal file must be recorded in baseline");
+
+        // Now delete on both sides and run again -> stale baseline entry must be pruned.
+        src.delete_file("same.txt").unwrap();
+        dst.delete_file("same.txt").unwrap();
+        let r2 = execute_with_endpoints(&job, &src, &dst, &db, false).unwrap();
+        assert_eq!(r2.run.status, RunStatus::Succeeded);
+        let bl2 = db.load_baseline(&job.id).unwrap();
+        assert!(!bl2.contains_key("same.txt"), "both-deleted baseline entry must be pruned");
+    }
+
+    #[test]
+    fn p1_18_cancelled_run_reports_explicit_cancelled_status() {
+        let src = MockEndpoint::new();
+        let dst = MockEndpoint::new();
+        src.insert_file("a.txt", b"hello".to_vec(), 10_000);
+
+        let db = StateDb::open_in_memory().unwrap();
+        let job = test_job(SyncMode::Update, false);
+        let cancel = Arc::new(AtomicBool::new(true));
+
+        let res = execute_with_endpoints_verified(
+            &job,
+            &src,
+            &dst,
+            &db,
+            false,
+            &[],
+            None,
+            Some(cancel),
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.run.status, RunStatus::Cancelled);
+        assert!(dst.get_file("a.txt").is_none());
+        assert_eq!(
+            db.last_run_for_job(&job.id).unwrap().unwrap().status,
+            RunStatus::Cancelled
+        );
     }
 }

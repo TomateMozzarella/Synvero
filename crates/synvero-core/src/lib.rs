@@ -12,5 +12,5 @@ pub use paths::{
     PathError, DEFAULT_VERSIONS_DIR, TARGET_MARKER_FILENAME, TEMP_FILE_PREFIX,
 };
 pub use planner::build_plan;
-pub use safety::evaluate_safety;
+pub use safety::{evaluate_safety, evaluate_safety_per_side};
 pub use schedule::{next_scheduled_naive, seconds_until_next_run};
