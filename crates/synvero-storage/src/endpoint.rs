@@ -142,6 +142,29 @@ pub trait Endpoint: Send + Sync {
         modified_ms: i64,
     ) -> Result<u64, StorageError>;
 
+    /// Like `write_atomic`, but verifies that the staged byte count matches `expected_size`
+    /// BEFORE publishing/replacing the live destination file (R06).
+    fn write_atomic_expected_size(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
+        modified_ms: i64,
+        expected_size: Option<u64>,
+    ) -> Result<u64, StorageError> {
+        let bytes = self.write_atomic(relative_path, reader, modified_ms)?;
+        if let Some(exp) = expected_size {
+            if bytes != exp {
+                return Err(StorageError::Io {
+                    path: relative_path.to_string(),
+                    source: std::io::Error::other(format!(
+                        "Transferred size mismatch for '{relative_path}': expected {exp} bytes, wrote {bytes} bytes"
+                    )),
+                });
+            }
+        }
+        Ok(bytes)
+    }
+
     /// Preserves an existing file before overwriting according to `policy`.
     fn archive_before_overwrite(
         &self,

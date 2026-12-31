@@ -76,13 +76,8 @@ fn evaluate_safety_labeled(
         ));
     }
 
-    // P1-14: Check percentage when side has >= 5 files OR when 100% of files on that side
-    // would be wiped (e.g. 4 of 4 files) and the configured limit is < 100%.
-    let wipes_entire_side = total_files > 0
-        && (delete_count as usize) >= total_files
-        && config.max_delete_percent < 100;
-    if (total_files >= 5 && delete_percent > config.max_delete_percent as f32) || wipes_entire_side
-    {
+    // R10 / P1-14: Apply percentage limit to every non-empty side (including 1..4 files).
+    if total_files > 0 && delete_percent > config.max_delete_percent as f32 {
         reasons.push(format!(
             "Planned deletions{side_prefix} ({delete_percent:.1}% of {total_files} files) exceed the configured limit ({}%).",
             config.max_delete_percent

@@ -2,6 +2,25 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.20] - 2026-12-31
+
+### Critical Data-Safety & Verification Hardening (`R01`–`R14`)
+- **Two-Way Undo Baseline Rollback (`R01`):** `run_manifest` now captures the pre-run baseline state per file and `undo_last_run` rolls SQLite baselines back to their exact prior state, ensuring a subsequent Two-Way sync never misinterprets an undone copy as a user deletion and never deletes the source original.
+- **Undo Bound to Run Endpoints & Markers (`R02`):** `run_manifest` records the exact `source_root`, `target_root`, and `target_marker_id` of each run; if a job is later reconfigured to a different target, Undo refuses before touching any file.
+- **Undo Protects Recreated Files (`R03`):** When undoing a deletion, Undo explicitly checks that no new file has been created at that path since the deletion and refuses to overwrite recreated user files.
+- **Preview Fingerprint Bound to Endpoint Identity & Extra Targets (`R04`, `R05`):** `SyncPlan` fingerprints now hash resolved source/target paths, markers, compare method, deletion policy, and all `extra_targets` plans; changing a target or mutating an extra target after preview aborts execution before any write.
+- **Pre-Publish Size Validation (`R06`):** Added `Endpoint::write_atomic_expected_size` across Local/SMB, SFTP, and WebDAV so staged transfers verify exact byte counts **before** atomically replacing the live destination file (and before delta sync), leaving the intact target untouched if the source shrinks mid-transfer.
+- **Version Browser Marker & Lock Enforcement (`R07`):** `restore_archived_version` now acquires canonical endpoint locks and enforces target identity marker verification (`require_marker`) identical to Sync and Undo.
+- **Strict Closing `</multistatus>` Check in WebDAV XML Parser (`R08`):** `parse_propfind_responses` now requires the root `<multistatus>` element to be properly closed before accepting results, preventing truncated responses from producing false deletions.
+- **Strict Config Import Schema (`R09`):** `AppConfig` now enforces `#[serde(deny_unknown_fields)]`, rejecting arbitrary/unknown TOML files (`unrelated = 123`) so existing jobs are never wiped.
+- **Small-Folder Percentage Deletion Guard (`R10`):** `max_delete_percent` now applies to every non-empty folder (including 1–4 files), blocking e.g. 3 of 4 deletions (75%) under a 20% limit.
+- **Immediate Terminal Cancellation (`R11`):** `CancellableReader` now returns a non-retryable `ErrorKind::Other` error instead of `ErrorKind::Interrupted` (which `std::io::copy` automatically retries), stopping reads immediately on the first check.
+- **Pre-Flight Fan-Out Validation (`R12`):** Invalid `extra_targets` combinations with `Restore`/`TwoWay`/`Custom` are now rejected in `AppConfig::validate`, `preview_job`, and `execute_job_verified` before any hook or file write.
+- **Filter-Safe Baseline Pruning (`R13`):** Baseline pruning now skips paths excluded by the active `PathFilter`, preserving sync history when files are temporarily filtered out.
+- **Non-Double-Counted Extra-Target Statistics (`R14`):** Extra-target executions are stored as sub-runs (`parent_run_id`) in `run_history` and excluded from top-level `list_runs` / `get_statistics` aggregation.
+- **Additional Hardening (`P0-05`, `P1-06`, `P2-03`):** Single-file endpoints reject `require_marker` instead of blindly reporting Ready; manifest insert errors are surfaced into run errors; delta sync propagates `set_modified` errors.
+- **Permanent Review Test Suite:** Integrated all 14 regression tests and 6 mode smoke tests (`review_018.rs`, `review_transfer.rs`, `review_webdav.rs`) permanently into `cargo test --workspace`.
+
 ## [0.9.18] - 2026-12-30
 
 ### Remote Backends, Runtime Reliability & Operational Hardening (Welle 3 — Final Review Wave)

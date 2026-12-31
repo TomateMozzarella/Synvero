@@ -234,8 +234,16 @@ impl Endpoint for LocalEndpoint {
             }
         };
 
-        // Single-file sync mode: allow a regular file as a valid endpoint.
+        // Single-file sync mode: allow a regular file as a valid endpoint unless a directory marker is required.
         if meta.is_file() {
+            if require_marker || expected_marker_id.is_some() {
+                return ProbeStatus::TargetIdentityMismatch {
+                    expected: expected_marker_id
+                        .unwrap_or("<any initialized marker>")
+                        .to_string(),
+                    actual: None,
+                };
+            }
             return ProbeStatus::Ready { marker_id: None };
         }
 
@@ -452,6 +460,16 @@ impl Endpoint for LocalEndpoint {
         reader: &mut dyn Read,
         modified_ms: i64,
     ) -> Result<u64, StorageError> {
+        self.write_atomic_expected_size(relative_path, reader, modified_ms, None)
+    }
+
+    fn write_atomic_expected_size(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
+        modified_ms: i64,
+        expected_size: Option<u64>,
+    ) -> Result<u64, StorageError> {
         let target_path = self.resolve_relative(relative_path)?;
         let parent = target_path.parent().unwrap_or(&self.root);
         // P1-02: Verify existing ancestor chain stays inside endpoint root before creating subdirs.
@@ -472,6 +490,14 @@ impl Endpoint for LocalEndpoint {
             writer.flush()?;
             let inner = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
             inner.sync_all()?;
+            // R06: Validate staged byte count BEFORE replacing the live destination file.
+            if let Some(exp) = expected_size {
+                if bytes != exp {
+                    return Err(io::Error::other(format!(
+                        "Source file '{relative_path}' changed size during transfer (expected {exp} bytes, staged {bytes} bytes); aborting before publish"
+                    )));
+                }
+            }
             inner.set_modified(ms_to_system_time(modified_ms))?;
             drop(inner);
 

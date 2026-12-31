@@ -137,6 +137,7 @@ struct PlanContext {
     source_entries: BTreeMap<String, FileEntry>,
     target_entries: BTreeMap<String, FileEntry>,
     baseline: BTreeMap<String, BaselineEntry>,
+    filter: PathFilter,
 }
 
 pub fn plan_with_endpoints(
@@ -229,6 +230,7 @@ fn plan_with_endpoints_internal(
         source_entries,
         target_entries,
         baseline,
+        filter,
     })
 }
 
@@ -319,6 +321,60 @@ pub fn execute_with_endpoints_verified(
     cancel_flag: Option<Arc<AtomicBool>>,
     on_progress: Option<ProgressCallback>,
 ) -> Result<ExecutionResult, EngineError> {
+    execute_with_endpoints_inner(
+        job,
+        source_ep,
+        target_ep,
+        db,
+        allow_guarded_deletions,
+        skip_paths,
+        expected_plan_fingerprint,
+        cancel_flag,
+        on_progress,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_with_endpoints_sub_run(
+    job: &JobConfig,
+    source_ep: &dyn Endpoint,
+    target_ep: &dyn Endpoint,
+    db: &StateDb,
+    allow_guarded_deletions: bool,
+    skip_paths: &[String],
+    expected_plan_fingerprint: Option<&str>,
+    cancel_flag: Option<Arc<AtomicBool>>,
+    on_progress: Option<ProgressCallback>,
+    parent_run_id: &str,
+) -> Result<ExecutionResult, EngineError> {
+    execute_with_endpoints_inner(
+        job,
+        source_ep,
+        target_ep,
+        db,
+        allow_guarded_deletions,
+        skip_paths,
+        expected_plan_fingerprint,
+        cancel_flag,
+        on_progress,
+        Some(parent_run_id),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_with_endpoints_inner(
+    job: &JobConfig,
+    source_ep: &dyn Endpoint,
+    target_ep: &dyn Endpoint,
+    db: &StateDb,
+    allow_guarded_deletions: bool,
+    skip_paths: &[String],
+    expected_plan_fingerprint: Option<&str>,
+    cancel_flag: Option<Arc<AtomicBool>>,
+    on_progress: Option<ProgressCallback>,
+    parent_run_id: Option<&str>,
+) -> Result<ExecutionResult, EngineError> {
     let started_at_ms = Utc::now().timestamp_millis();
     let started_instant = Instant::now();
     let run_id = Uuid::new_v4().to_string();
@@ -342,7 +398,11 @@ pub fn execute_with_endpoints_verified(
                 error_count: 1,
                 message: Some(err.to_string()),
             };
-            let _ = db.record_run(&record);
+            if let Some(pid) = parent_run_id {
+                let _ = db.record_sub_run(&record, pid);
+            } else {
+                let _ = db.record_run(&record);
+            }
             return Err(err);
         }
         Err(err) => return Err(err),
@@ -351,6 +411,7 @@ pub fn execute_with_endpoints_verified(
     let source_entries = ctx.source_entries;
     let target_entries = ctx.target_entries;
     let initial_baseline = ctx.baseline;
+    let active_filter = ctx.filter;
 
     // P0-06: If this execution was confirmed from a preview, ensure the live plan still matches.
     if let Some(expected) = expected_plan_fingerprint {
@@ -597,6 +658,7 @@ pub fn execute_with_endpoints_verified(
             let cancel_clone = cancel_flag.clone();
             let progress_clone = on_progress.clone();
             let run_id_ref = &run_id;
+            let baseline_ref = &initial_baseline;
             scope.spawn(move || loop {
                 if cancel_clone
                     .as_ref()
@@ -618,6 +680,7 @@ pub fn execute_with_endpoints_verified(
                     source_ep,
                     target_ep,
                     db,
+                    baseline_ref,
                     limiter_clone.as_ref(),
                     cancel_clone.as_ref(),
                     counters_ref,
@@ -653,8 +716,9 @@ pub fn execute_with_endpoints_verified(
 
     let mut finished = counters.into_inner().unwrap();
 
-    // P1-05: On a complete, uncancelled, error-free run without skipped items, maintain baseline
-    // entries for equal unchanged files and prune entries confirmed deleted on both sides.
+    // P1-05 & R13: On a complete, uncancelled, error-free run without skipped items, maintain
+    // baseline entries for equal unchanged files and prune entries confirmed absent on both sides,
+    // NEVER pruning paths that are merely excluded by the active PathFilter.
     if !was_cancelled && finished.errors.is_empty() && skip_paths.is_empty() {
         let now_ms = Utc::now().timestamp_millis();
         let planned_paths: HashSet<&str> = plan
@@ -691,7 +755,7 @@ pub fn execute_with_endpoints_verified(
         }
 
         for rel_path in initial_baseline.keys() {
-            if planned_paths.contains(rel_path.as_str()) {
+            if planned_paths.contains(rel_path.as_str()) || !active_filter.allows(rel_path) {
                 continue;
             }
             if !source_entries.contains_key(rel_path) && !target_entries.contains_key(rel_path) {
@@ -737,7 +801,11 @@ pub fn execute_with_endpoints_verified(
             ))
         },
     };
-    db.record_run(&run)?;
+    if let Some(pid) = parent_run_id {
+        db.record_sub_run(&run, pid)?;
+    } else {
+        db.record_run(&run)?;
+    }
 
     Ok(ExecutionResult {
         run,
@@ -782,6 +850,46 @@ fn verify_live_unchanged(
 type TransferOutcome = (u64, u64, i64, Option<String>, Option<String>);
 
 #[allow(clippy::too_many_arguments)]
+fn record_manifest_entry(
+    db: &StateDb,
+    counters: &Mutex<ExecutionCounters>,
+    run_id: &str,
+    job: &JobConfig,
+    side: &str,
+    action: &str,
+    relative_path: &str,
+    rename_from: Option<String>,
+    archive_path: Option<String>,
+    new_size: Option<u64>,
+    new_modified_ms: Option<i64>,
+    prior_baseline: Option<&BaselineEntry>,
+) {
+    let entry = synvero_state::RunManifestEntry {
+        run_id: run_id.to_string(),
+        job_id: job.id.clone(),
+        side: side.to_string(),
+        action: action.to_string(),
+        relative_path: relative_path.to_string(),
+        rename_from,
+        archive_path,
+        new_size,
+        new_modified_ms,
+        source_root: job.source.path.clone(),
+        target_root: job.target.path.clone(),
+        target_marker_id: job.target.expected_marker_id.clone(),
+        prior_baseline_size: prior_baseline.map(|b| b.size),
+        prior_baseline_modified_ms: prior_baseline.map(|b| b.modified_ms),
+        prior_baseline_hash: prior_baseline.and_then(|b| b.hash.clone()),
+    };
+    if let Err(err) = db.insert_run_manifest_entry(&entry) {
+        counters.lock().unwrap().errors.push(RunErrorItem {
+            relative_path: relative_path.to_string(),
+            message: format!("Failed to persist run manifest entry: {err}"),
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn execute_single_item(
     run_id: &str,
     job: &JobConfig,
@@ -789,11 +897,13 @@ fn execute_single_item(
     source_ep: &dyn Endpoint,
     target_ep: &dyn Endpoint,
     db: &StateDb,
+    initial_baseline: &BTreeMap<String, BaselineEntry>,
     limiter: Option<&Arc<BandwidthLimiter>>,
     cancel_flag: Option<&Arc<AtomicBool>>,
     counters: &Mutex<ExecutionCounters>,
 ) {
     let now_ms = Utc::now().timestamp_millis();
+    let prior_bl = initial_baseline.get(&item.relative_path);
     match item.action {
         ActionKind::CopyToTarget | ActionKind::UpdateTarget => {
             let is_update = item.action == ActionKind::UpdateTarget;
@@ -818,17 +928,20 @@ fn execute_single_item(
             };
             match run_with_retry(&job.transfer, cancel_flag, op) {
                 Ok((bytes_written, file_size, modified_ms, hash, archived_rel)) => {
-                    let _ = db.insert_run_manifest_entry(&synvero_state::RunManifestEntry {
-                        run_id: run_id.to_string(),
-                        job_id: job.id.clone(),
-                        side: "target".to_string(),
-                        action: if is_update { "update_target" } else { "copy_to_target" }.to_string(),
-                        relative_path: item.relative_path.clone(),
-                        rename_from: None,
-                        archive_path: archived_rel,
-                        new_size: Some(file_size),
-                        new_modified_ms: Some(modified_ms),
-                    });
+                    record_manifest_entry(
+                        db,
+                        counters,
+                        run_id,
+                        job,
+                        "target",
+                        if is_update { "update_target" } else { "copy_to_target" },
+                        &item.relative_path,
+                        None,
+                        archived_rel,
+                        Some(file_size),
+                        Some(modified_ms),
+                        prior_bl,
+                    );
                     if let Err(err) = db.upsert_baseline_entry(
                         &job.id,
                         &BaselineEntry {
@@ -880,17 +993,20 @@ fn execute_single_item(
             };
             match run_with_retry(&job.transfer, cancel_flag, op) {
                 Ok(archived_rel) => {
-                    let _ = db.insert_run_manifest_entry(&synvero_state::RunManifestEntry {
-                        run_id: run_id.to_string(),
-                        job_id: job.id.clone(),
-                        side: "target".to_string(),
-                        action: "delete_from_target".to_string(),
-                        relative_path: item.relative_path.clone(),
-                        rename_from: None,
-                        archive_path: archived_rel,
-                        new_size: None,
-                        new_modified_ms: None,
-                    });
+                    record_manifest_entry(
+                        db,
+                        counters,
+                        run_id,
+                        job,
+                        "target",
+                        "delete_from_target",
+                        &item.relative_path,
+                        None,
+                        archived_rel,
+                        None,
+                        None,
+                        prior_bl,
+                    );
                     if let Err(err) = db.delete_baseline_entry(&job.id, &item.relative_path) {
                         counters.lock().unwrap().errors.push(RunErrorItem {
                             relative_path: item.relative_path.clone(),
@@ -931,17 +1047,20 @@ fn execute_single_item(
             };
             match run_with_retry(&job.transfer, cancel_flag, op) {
                 Ok((bytes_written, file_size, modified_ms, hash, archived_rel)) => {
-                    let _ = db.insert_run_manifest_entry(&synvero_state::RunManifestEntry {
-                        run_id: run_id.to_string(),
-                        job_id: job.id.clone(),
-                        side: "source".to_string(),
-                        action: if is_update { "update_source" } else { "copy_to_source" }.to_string(),
-                        relative_path: item.relative_path.clone(),
-                        rename_from: None,
-                        archive_path: archived_rel,
-                        new_size: Some(file_size),
-                        new_modified_ms: Some(modified_ms),
-                    });
+                    record_manifest_entry(
+                        db,
+                        counters,
+                        run_id,
+                        job,
+                        "source",
+                        if is_update { "update_source" } else { "copy_to_source" },
+                        &item.relative_path,
+                        None,
+                        archived_rel,
+                        Some(file_size),
+                        Some(modified_ms),
+                        prior_bl,
+                    );
                     if let Err(err) = db.upsert_baseline_entry(
                         &job.id,
                         &BaselineEntry {
@@ -979,17 +1098,20 @@ fn execute_single_item(
                 let op = || target_ep.rename_file(from, &item.relative_path);
                 match run_with_retry(&job.transfer, cancel_flag, op) {
                     Ok(()) => {
-                        let _ = db.insert_run_manifest_entry(&synvero_state::RunManifestEntry {
-                            run_id: run_id.to_string(),
-                            job_id: job.id.clone(),
-                            side: "target".to_string(),
-                            action: "rename_on_target".to_string(),
-                            relative_path: item.relative_path.clone(),
-                            rename_from: Some(from.clone()),
-                            archive_path: None,
-                            new_size: item.source_size,
-                            new_modified_ms: item.source_modified_ms,
-                        });
+                        record_manifest_entry(
+                            db,
+                            counters,
+                            run_id,
+                            job,
+                            "target",
+                            "rename_on_target",
+                            &item.relative_path,
+                            Some(from.clone()),
+                            None,
+                            item.source_size,
+                            item.source_modified_ms,
+                            initial_baseline.get(from),
+                        );
                         let hash = compute_endpoint_blake3(source_ep, &item.relative_path);
                         if let Err(err) = db.delete_baseline_entry(&job.id, from) {
                             counters.lock().unwrap().errors.push(RunErrorItem {
@@ -1044,17 +1166,20 @@ fn execute_single_item(
             };
             match run_with_retry(&job.transfer, cancel_flag, op) {
                 Ok(archived_rel) => {
-                    let _ = db.insert_run_manifest_entry(&synvero_state::RunManifestEntry {
-                        run_id: run_id.to_string(),
-                        job_id: job.id.clone(),
-                        side: "source".to_string(),
-                        action: "delete_from_source".to_string(),
-                        relative_path: item.relative_path.clone(),
-                        rename_from: None,
-                        archive_path: archived_rel,
-                        new_size: None,
-                        new_modified_ms: None,
-                    });
+                    record_manifest_entry(
+                        db,
+                        counters,
+                        run_id,
+                        job,
+                        "source",
+                        "delete_from_source",
+                        &item.relative_path,
+                        None,
+                        archived_rel,
+                        None,
+                        None,
+                        prior_bl,
+                    );
                     if let Err(err) = db.delete_baseline_entry(&job.id, &item.relative_path) {
                         counters.lock().unwrap().errors.push(RunErrorItem {
                             relative_path: item.relative_path.clone(),
@@ -1204,10 +1329,9 @@ impl<R: Read> Read for CancellableReader<R> {
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
         {
-            return Err(std::io::Error::new(
-                ErrorKind::Interrupted,
-                "sync cancelled by user",
-            ));
+            // R11: NEVER return ErrorKind::Interrupted because std::io::copy automatically
+            // retries Interrupted in a loop; use ErrorKind::Other for immediate terminal stop.
+            return Err(std::io::Error::other("sync cancelled by user"));
         }
         self.inner.read(buf)
     }
@@ -1241,11 +1365,13 @@ impl<R: Read> Read for HashingReader<R> {
     }
 }
 
-pub(crate) fn copy_between_to_path_cancellable(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn copy_between_to_path_verified(
     from: &dyn Endpoint,
     to: &dyn Endpoint,
     src_relative_path: &str,
     dst_relative_path: &str,
+    expected_size: Option<u64>,
     limiter: Option<Arc<BandwidthLimiter>>,
     cancel_flag: Option<Arc<AtomicBool>>,
 ) -> Result<(u64, i64, String), StorageError> {
@@ -1256,9 +1382,33 @@ pub(crate) fn copy_between_to_path_cancellable(
     };
     let throttled = ThrottledReader::new(cancellable, limiter);
     let mut hashing = HashingReader::new(throttled);
-    let bytes = to.write_atomic(dst_relative_path, &mut hashing, modified_ms)?;
+    let bytes = to.write_atomic_expected_size(
+        dst_relative_path,
+        &mut hashing,
+        modified_ms,
+        expected_size,
+    )?;
     let hash_hex = hashing.finalize_hex();
     Ok((bytes, modified_ms, hash_hex))
+}
+
+pub(crate) fn copy_between_to_path_cancellable(
+    from: &dyn Endpoint,
+    to: &dyn Endpoint,
+    src_relative_path: &str,
+    dst_relative_path: &str,
+    limiter: Option<Arc<BandwidthLimiter>>,
+    cancel_flag: Option<Arc<AtomicBool>>,
+) -> Result<(u64, i64, String), StorageError> {
+    copy_between_to_path_verified(
+        from,
+        to,
+        src_relative_path,
+        dst_relative_path,
+        None,
+        limiter,
+        cancel_flag,
+    )
 }
 
 pub(crate) fn copy_between_to_path(
@@ -1317,6 +1467,18 @@ fn transfer_file_with_options(
                     && dst_meta.is_file()
                     && src_meta.len() >= crate::delta::DELTA_MIN_FILE_BYTES
                 {
+                    // R06: Verify source size matches planned scan BEFORE running delta sync.
+                    if let Some(exp) = expected_size {
+                        if src_meta.len() != exp {
+                            return Err(StorageError::Io {
+                                path: relative_path.to_string(),
+                                source: std::io::Error::other(format!(
+                                    "Source file '{relative_path}' changed size before delta sync (expected {exp} bytes, actual {} bytes)",
+                                    src_meta.len()
+                                )),
+                            });
+                        }
+                    }
                     match crate::delta::sync_file_delta(
                         &src_path,
                         &dst_path,
@@ -1362,41 +1524,26 @@ fn transfer_file_with_options(
         }
     }
 
-    let (bytes, modified_ms, hash_hex) = copy_between_to_path_cancellable(
+    // R06: Pass expected_size so write_atomic_expected_size validates staged bytes BEFORE
+    // replacing the live destination file (leaving the intact target untouched on mismatch).
+    let (bytes, modified_ms, hash_hex) = copy_between_to_path_verified(
         from,
         to,
         relative_path,
         relative_path,
+        expected_size,
         limiter,
         cancel_flag,
     )?;
 
-    // P1-22: Detect source file truncation or mutation during transfer so a torn copy
-    // is never silently recorded as a valid baseline.
-    if let Some(exp_sz) = expected_size {
-        if bytes != exp_sz {
-            return Err(StorageError::Io {
-                path: relative_path.to_string(),
-                source: std::io::Error::new(
-                    ErrorKind::Interrupted,
-                    format!(
-                        "Source file '{relative_path}' changed size during transfer (expected {exp_sz} bytes, read {bytes} bytes)"
-                    ),
-                ),
-            });
-        }
-    }
     if let Ok(Some((post_sz, post_ms))) = from.stat_file(relative_path) {
         let tol_ms = i64::from(job.timestamp_tolerance_secs).max(2) * 1000;
         if post_sz != bytes || (post_ms - modified_ms).abs() > tol_ms {
             return Err(StorageError::Io {
                 path: relative_path.to_string(),
-                source: std::io::Error::new(
-                    ErrorKind::Interrupted,
-                    format!(
-                        "Source file '{relative_path}' was modified while copying (post-copy check failed)"
-                    ),
-                ),
+                source: std::io::Error::other(format!(
+                    "Source file '{relative_path}' was modified while copying (post-copy check failed)"
+                )),
             });
         }
     }
@@ -1413,6 +1560,9 @@ fn transfer_file_with_options(
 fn is_retryable(err: &StorageError) -> bool {
     match err {
         StorageError::Io { source, .. } => {
+            if source.to_string().contains("sync cancelled by user") {
+                return false;
+            }
             if matches!(
                 source.kind(),
                 ErrorKind::PermissionDenied

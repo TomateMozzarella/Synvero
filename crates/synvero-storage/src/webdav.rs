@@ -293,7 +293,17 @@ impl Endpoint for WebDavEndpoint {
         &self,
         relative_path: &str,
         reader: &mut dyn Read,
+        modified_ms: i64,
+    ) -> Result<u64, StorageError> {
+        self.write_atomic_expected_size(relative_path, reader, modified_ms, None)
+    }
+
+    fn write_atomic_expected_size(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
         _modified_ms: i64,
+        expected_size: Option<u64>,
     ) -> Result<u64, StorageError> {
         self.ensure_parent_dirs(relative_path)?;
         let url = self.url_for(relative_path)?;
@@ -334,6 +344,19 @@ impl Endpoint for WebDavEndpoint {
                 path: url,
                 source: io::Error::other(e.to_string()),
             });
+        }
+
+        // R06: Verify staged byte count against expected_size BEFORE MOVE.
+        if let Some(exp) = expected_size {
+            if written != exp {
+                let _ = self.req("DELETE", &temp_url).call();
+                return Err(StorageError::Io {
+                    path: url,
+                    source: io::Error::other(format!(
+                        "WebDAV upload size mismatch (expected {exp} bytes, staged {written} bytes); aborting before MOVE"
+                    )),
+                });
+            }
         }
 
         let move_res = self
@@ -430,6 +453,7 @@ fn parse_propfind_responses(xml: &str) -> Result<Vec<DavItem>, String> {
 
     let mut buf = Vec::new();
     let mut saw_multistatus = false;
+    let mut closed_multistatus = false;
     let mut items = Vec::new();
 
     let mut in_response = false;
@@ -509,6 +533,7 @@ fn parse_propfind_responses(xml: &str) -> Result<Vec<DavItem>, String> {
                     let name = local.as_ref();
                     if name.eq_ignore_ascii_case("multistatus") {
                         saw_multistatus = true;
+                        closed_multistatus = true;
                     } else if in_resourcetype && name.eq_ignore_ascii_case("collection") {
                         ps_is_collection = true;
                     }
@@ -609,6 +634,8 @@ fn parse_propfind_responses(xml: &str) -> Result<Vec<DavItem>, String> {
                             size: cur_size,
                             modified_ms: cur_modified_ms,
                         });
+                    } else if name.eq_ignore_ascii_case("multistatus") {
+                        closed_multistatus = true;
                     }
                 }
             }
@@ -619,7 +646,7 @@ fn parse_propfind_responses(xml: &str) -> Result<Vec<DavItem>, String> {
         buf.clear();
     }
 
-    if !saw_multistatus || in_response || in_propstat {
+    if !saw_multistatus || !closed_multistatus || in_response || in_propstat {
         return Err("Incomplete or invalid WebDAV <multistatus> XML response".to_string());
     }
 

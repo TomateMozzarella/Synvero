@@ -29,6 +29,7 @@ pub enum ConfigError {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppConfig {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
@@ -139,6 +140,21 @@ impl AppConfig {
                 return Err(ConfigError::Validation(format!(
                     "job '{}' must have non-empty source and target paths",
                     job.name
+                )));
+            }
+            // R12: Multi-target fan-out is only valid for forward-only modes.
+            let has_extra = job.extra_targets.iter().any(|et| !et.path.trim().is_empty());
+            if has_extra
+                && !matches!(
+                    job.mode,
+                    synvero_core::SyncMode::Update
+                        | synvero_core::SyncMode::Mirror
+                        | synvero_core::SyncMode::AddOnly
+                )
+            {
+                return Err(ConfigError::Validation(format!(
+                    "job '{}' cannot use extra_targets with {:?} mode (only Update, Mirror, and AddOnly support multi-target fan-out)",
+                    job.name, job.mode
                 )));
             }
             // P1-02: Prevent identical or nested source/target/extra_target roots (infinite recursion).

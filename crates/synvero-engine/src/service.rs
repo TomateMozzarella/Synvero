@@ -462,11 +462,61 @@ impl SynveroService {
         Ok(ep.init_marker(&id)?)
     }
 
+    fn compute_combined_fingerprint(
+        &self,
+        job: &JobConfig,
+        primary_plan: &SyncPlan,
+        source_ep: &dyn synvero_storage::Endpoint,
+    ) -> Result<String, EngineError> {
+        let non_empty_extras: Vec<_> = job
+            .extra_targets
+            .iter()
+            .filter(|e| !e.path.trim().is_empty())
+            .collect();
+        if non_empty_extras.is_empty() {
+            return Ok(primary_plan.fingerprint.clone());
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(primary_plan.fingerprint.as_bytes());
+        hasher.update(b"\0");
+        for extra in non_empty_extras {
+            let extra_ep = crate::open_endpoint_resolved(&extra.path, job.symlink_policy)?;
+            let mut extra_job = job.clone();
+            extra_job.id = format!("{}::extra::{}", job.id, extra.path);
+            extra_job.target = extra.clone();
+            let extra_plan =
+                plan_with_endpoints(&extra_job, source_ep, extra_ep.as_ref(), &self.db)?;
+            hasher.update(extra.path.trim().as_bytes());
+            hasher.update(b"|");
+            hasher.update(extra_plan.fingerprint.as_bytes());
+            hasher.update(b"\n");
+        }
+        Ok(hasher.finalize().to_hex().to_string())
+    }
+
     pub fn preview_job(&self, job_id: &str) -> Result<SyncPlan, EngineError> {
         let job = self.find_job(job_id)?;
+        let non_empty_extras: Vec<_> = job
+            .extra_targets
+            .iter()
+            .filter(|e| !e.path.trim().is_empty())
+            .collect();
+        if !non_empty_extras.is_empty()
+            && !matches!(
+                job.mode,
+                SyncMode::Update | SyncMode::Mirror | SyncMode::AddOnly
+            )
+        {
+            return Err(EngineError::InvalidEndpointConfiguration(format!(
+                "Multi-target fan-out is only supported in Update, Mirror, or AddOnly modes (not {:?}).",
+                job.mode
+            )));
+        }
         let source_ep = crate::open_endpoint_resolved(&job.source.path, job.symlink_policy)?;
         let target_ep = crate::open_endpoint_resolved(&job.target.path, job.symlink_policy)?;
-        plan_with_endpoints(&job, source_ep.as_ref(), target_ep.as_ref(), &self.db)
+        let mut plan = plan_with_endpoints(&job, source_ep.as_ref(), target_ep.as_ref(), &self.db)?;
+        plan.fingerprint = self.compute_combined_fingerprint(&job, &plan, source_ep.as_ref())?;
+        Ok(plan)
     }
 
     pub fn execute_job(
@@ -523,6 +573,25 @@ impl SynveroService {
     ) -> Result<ExecutionResult, EngineError> {
         let job = self.find_job(job_id)?;
 
+        // R12: Reject invalid multi-target fan-out BEFORE any hook or file mutation.
+        let non_empty_extras: Vec<_> = job
+            .extra_targets
+            .iter()
+            .filter(|e| !e.path.trim().is_empty())
+            .cloned()
+            .collect();
+        if !non_empty_extras.is_empty()
+            && !matches!(
+                job.mode,
+                SyncMode::Update | SyncMode::Mirror | SyncMode::AddOnly
+            )
+        {
+            return Err(EngineError::InvalidEndpointConfiguration(format!(
+                "Multi-target fan-out is only supported in Update, Mirror, or AddOnly modes (not {:?}).",
+                job.mode
+            )));
+        }
+
         // P1-03: Collect all affected write/read endpoints and lock them in a single canonical
         // deduplicated order to prevent self-deadlocks (A+A) and ABBA deadlocks (A+B vs B+A).
         let mut lock_paths: Vec<&str> = vec![&job.target.path];
@@ -538,6 +607,25 @@ impl SynveroService {
         self.with_endpoint_locks(&lock_paths, || {
             let source_ep = crate::open_endpoint_resolved(&job.source.path, job.symlink_policy)?;
             let target_ep = crate::open_endpoint_resolved(&job.target.path, job.symlink_policy)?;
+
+            // R04 & R05: Verify combined fingerprint across primary AND all extra targets
+            // under the endpoint locks BEFORE running hooks or mutating any file.
+            if let Some(expected) = expected_plan_fingerprint {
+                if !expected.is_empty() {
+                    let live_primary =
+                        plan_with_endpoints(&job, source_ep.as_ref(), target_ep.as_ref(), &self.db)?;
+                    let live_combined = self.compute_combined_fingerprint(
+                        &job,
+                        &live_primary,
+                        source_ep.as_ref(),
+                    )?;
+                    if live_combined != expected {
+                        return Err(EngineError::PlanChanged(
+                            "Files or targets changed since the preview was generated. Please refresh the preview before syncing.".into(),
+                        ));
+                    }
+                }
+            }
 
             if let Some(mac) = job.hooks.wol_mac.as_deref().filter(|s| !s.trim().is_empty()) {
                 let probe = target_ep.probe(
@@ -581,86 +669,68 @@ impl SynveroService {
                 &self.db,
                 allow_guarded_deletions,
                 skip_paths,
-                expected_plan_fingerprint,
+                None,
                 cancel_flag.clone(),
                 on_progress.clone(),
             );
 
-            // P1-04: Multi-target fan-out — restricted to forward modes, surfaces open errors,
-            // and updates the persisted primary RunRecord when any extra target fails.
+            // P1-04 & R14: Multi-target fan-out — records extra targets as sub-runs linked to
+            // primary_exec.run.id so statistics never double-count extra target transfers.
             if let Ok(primary_exec) = &mut result {
-                let non_empty_extras: Vec<_> = job
-                    .extra_targets
-                    .iter()
-                    .filter(|e| !e.path.trim().is_empty())
-                    .collect();
-
-                if !non_empty_extras.is_empty() {
-                    let forward_mode = matches!(
-                        job.mode,
-                        SyncMode::Update | SyncMode::Mirror | SyncMode::AddOnly
-                    );
-                    if !forward_mode {
-                        primary_exec.run.error_count += 1;
-                        primary_exec.errors.push(synvero_core::RunErrorItem {
-                            relative_path: "<extra_targets>".into(),
-                            message: format!(
-                                "Multi-target fan-out is only supported in Update, Mirror, or AddOnly modes (not {:?}).",
-                                job.mode
-                            ),
-                        });
-                    } else if primary_exec.run.status != RunStatus::Cancelled {
-                        for extra in non_empty_extras {
-                            let extra_ep = match crate::open_endpoint_resolved(
-                                &extra.path,
-                                job.symlink_policy,
-                            ) {
-                                Ok(ep) => ep,
-                                Err(err) => {
-                                    primary_exec.run.error_count += 1;
-                                    primary_exec.errors.push(synvero_core::RunErrorItem {
-                                        relative_path: extra.path.clone(),
-                                        message: format!("Failed to open extra target: {err}"),
-                                    });
-                                    continue;
+                if !non_empty_extras.is_empty() && primary_exec.run.status != RunStatus::Cancelled {
+                    let parent_id = primary_exec.run.id.clone();
+                    for extra in &non_empty_extras {
+                        let extra_ep = match crate::open_endpoint_resolved(
+                            &extra.path,
+                            job.symlink_policy,
+                        ) {
+                            Ok(ep) => ep,
+                            Err(err) => {
+                                primary_exec.run.error_count += 1;
+                                primary_exec.errors.push(synvero_core::RunErrorItem {
+                                    relative_path: extra.path.clone(),
+                                    message: format!("Failed to open extra target: {err}"),
+                                });
+                                continue;
+                            }
+                        };
+                        let mut extra_job = job.clone();
+                        extra_job.id = format!("{}::extra::{}", job.id, extra.path);
+                        extra_job.target = extra.clone();
+                        match crate::executor::execute_with_endpoints_sub_run(
+                            &extra_job,
+                            source_ep.as_ref(),
+                            extra_ep.as_ref(),
+                            &self.db,
+                            false,
+                            skip_paths,
+                            None,
+                            cancel_flag.clone(),
+                            None,
+                            &parent_id,
+                        ) {
+                            Ok(extra_exec) => {
+                                primary_exec.run.files_copied += extra_exec.run.files_copied;
+                                primary_exec.run.files_updated += extra_exec.run.files_updated;
+                                primary_exec.run.files_deleted += extra_exec.run.files_deleted;
+                                primary_exec.run.bytes_transferred +=
+                                    extra_exec.run.bytes_transferred;
+                                primary_exec.run.error_count += extra_exec.run.error_count;
+                                primary_exec.errors.extend(extra_exec.errors);
+                                if extra_exec.run.status == RunStatus::Cancelled {
+                                    primary_exec.run.status = RunStatus::Cancelled;
+                                } else if extra_exec.run.status != RunStatus::Succeeded
+                                    && primary_exec.run.status == RunStatus::Succeeded
+                                {
+                                    primary_exec.run.status = RunStatus::PartialFailure;
                                 }
-                            };
-                            let mut extra_job = job.clone();
-                            extra_job.id = format!("{}::extra::{}", job.id, extra.path);
-                            extra_job.target = extra.clone();
-                            match crate::executor::execute_with_endpoints_filtered(
-                                &extra_job,
-                                source_ep.as_ref(),
-                                extra_ep.as_ref(),
-                                &self.db,
-                                false,
-                                skip_paths,
-                                cancel_flag.clone(),
-                                None,
-                            ) {
-                                Ok(extra_exec) => {
-                                    primary_exec.run.files_copied += extra_exec.run.files_copied;
-                                    primary_exec.run.files_updated += extra_exec.run.files_updated;
-                                    primary_exec.run.files_deleted += extra_exec.run.files_deleted;
-                                    primary_exec.run.bytes_transferred +=
-                                        extra_exec.run.bytes_transferred;
-                                    primary_exec.run.error_count += extra_exec.run.error_count;
-                                    primary_exec.errors.extend(extra_exec.errors);
-                                    if extra_exec.run.status == RunStatus::Cancelled {
-                                        primary_exec.run.status = RunStatus::Cancelled;
-                                    } else if extra_exec.run.status != RunStatus::Succeeded
-                                        && primary_exec.run.status == RunStatus::Succeeded
-                                    {
-                                        primary_exec.run.status = RunStatus::PartialFailure;
-                                    }
-                                }
-                                Err(err) => {
-                                    primary_exec.run.error_count += 1;
-                                    primary_exec.errors.push(synvero_core::RunErrorItem {
-                                        relative_path: extra.path.clone(),
-                                        message: err.to_string(),
-                                    });
-                                }
+                            }
+                            Err(err) => {
+                                primary_exec.run.error_count += 1;
+                                primary_exec.errors.push(synvero_core::RunErrorItem {
+                                    relative_path: extra.path.clone(),
+                                    message: err.to_string(),
+                                });
                             }
                         }
                     }
@@ -697,8 +767,9 @@ impl SynveroService {
         })
     }
 
-    /// 1-Click Undo (P1-08): replays the exact per-run manifest recorded in SQLite under
-    /// canonical endpoint locks, verifying markers and refusing to clobber files edited after the run.
+    /// 1-Click Undo (P1-08, R01, R02, R03): replays the exact per-run manifest recorded in SQLite
+    /// under canonical endpoint locks, verifying endpoint identity & markers, refusing to overwrite
+    /// post-run edits or recreated files, and rolling SQLite baselines back to their pre-run state.
     pub fn undo_last_run(&self, job_id: &str) -> Result<u32, EngineError> {
         let job = self.find_job(job_id)?;
         let runs = self.db.list_runs(Some(job_id), 1)?;
@@ -708,6 +779,18 @@ impl SynveroService {
         let manifest = self.db.list_run_manifest(&last_run.id)?;
         if manifest.is_empty() {
             return Ok(0);
+        }
+
+        // R02: Bind manifest to the exact source/target roots and marker recorded at run time.
+        for entry in &manifest {
+            if (!entry.source_root.is_empty() && entry.source_root != job.source.path)
+                || (!entry.target_root.is_empty() && entry.target_root != job.target.path)
+                || entry.target_marker_id != job.target.expected_marker_id
+            {
+                return Err(EngineError::PlanChanged(
+                    "Job endpoints or target identity changed since this run; Undo refused to protect unrelated files.".into(),
+                ));
+            }
         }
 
         self.with_endpoint_locks(&[&job.source.path, &job.target.path], || {
@@ -728,8 +811,28 @@ impl SynveroService {
             }
 
             let tol_ms = i64::from(job.timestamp_tolerance_secs).max(2) * 1000;
+            let now_ms = chrono::Utc::now().timestamp_millis();
             let mut restored = 0u32;
             let mut undo_errors: Vec<String> = Vec::new();
+
+            let rollback_baseline = |rel_path: &str, entry: &synvero_state::RunManifestEntry| {
+                if let (Some(sz), Some(ms)) =
+                    (entry.prior_baseline_size, entry.prior_baseline_modified_ms)
+                {
+                    self.db.upsert_baseline_entry(
+                        &job.id,
+                        &synvero_core::BaselineEntry {
+                            relative_path: rel_path.to_string(),
+                            size: sz,
+                            modified_ms: ms,
+                            hash: entry.prior_baseline_hash.clone(),
+                            synced_at_ms: now_ms,
+                        },
+                    )
+                } else {
+                    self.db.delete_baseline_entry(&job.id, rel_path)
+                }
+            };
 
             for entry in &manifest {
                 let ep: &dyn synvero_storage::Endpoint = if entry.side == "source" {
@@ -751,8 +854,9 @@ impl SynveroService {
                     target_ep.as_ref()
                 };
 
-                // Protect post-run manual edits: if the file currently exists and its size/mtime
-                // no longer matches what the run produced, refuse to overwrite/delete it.
+                // R03 & P1-08: Verify post-run state matches what the run left behind:
+                // - If the run created/updated a file, ensure live size & mtime still match.
+                // - If the run deleted a file (new_size == None), ensure NO new file was recreated there!
                 if let (Some(exp_sz), Some(exp_ms)) = (entry.new_size, entry.new_modified_ms) {
                     match ep.stat_file(&entry.relative_path) {
                         Ok(Some((live_sz, live_ms)))
@@ -770,12 +874,37 @@ impl SynveroService {
                         }
                         _ => {}
                     }
+                } else if matches!(
+                    entry.action.as_str(),
+                    "delete_from_target" | "delete_from_source"
+                ) {
+                    match ep.stat_file(&entry.relative_path) {
+                        Ok(Some(_)) => {
+                            undo_errors.push(format!(
+                                "{}: file was recreated after deletion (skipping Undo to protect new user file)",
+                                entry.relative_path
+                            ));
+                            continue;
+                        }
+                        Err(e) => {
+                            undo_errors.push(format!("{}: {e}", entry.relative_path));
+                            continue;
+                        }
+                        Ok(None) => {}
+                    }
                 }
 
                 match entry.action.as_str() {
                     "copy_to_target" | "copy_to_source" => {
                         match ep.delete_file(&entry.relative_path) {
-                            Ok(()) => restored += 1,
+                            Ok(()) => {
+                                // R01: Roll baseline back so next TwoWay run never deletes the original!
+                                if let Err(e) = rollback_baseline(&entry.relative_path, entry) {
+                                    undo_errors.push(format!("{}: baseline rollback failed: {e}", entry.relative_path));
+                                } else {
+                                    restored += 1;
+                                }
+                            }
                             Err(e) => undo_errors.push(format!("{}: {e}", entry.relative_path)),
                         }
                     }
@@ -789,7 +918,14 @@ impl SynveroService {
                                     ));
                                 }
                                 Ok(None) => match ep.rename_file(&entry.relative_path, orig) {
-                                    Ok(()) => restored += 1,
+                                    Ok(()) => {
+                                        let _ = self.db.delete_baseline_entry(&job.id, &entry.relative_path);
+                                        if let Err(e) = rollback_baseline(orig, entry) {
+                                            undo_errors.push(format!("{orig}: baseline rollback failed: {e}"));
+                                        } else {
+                                            restored += 1;
+                                        }
+                                    }
                                     Err(e) => {
                                         undo_errors.push(format!("{}: {e}", entry.relative_path))
                                     }
@@ -808,7 +944,13 @@ impl SynveroService {
                                 &entry.relative_path,
                                 None,
                             ) {
-                                Ok(_) => restored += 1,
+                                Ok(_) => {
+                                    if let Err(e) = rollback_baseline(&entry.relative_path, entry) {
+                                        undo_errors.push(format!("{}: baseline rollback failed: {e}", entry.relative_path));
+                                    } else {
+                                        restored += 1;
+                                    }
+                                }
                                 Err(e) => undo_errors.push(format!("{}: {e}", entry.relative_path)),
                             }
                         }
@@ -817,7 +959,9 @@ impl SynveroService {
                 }
             }
 
-            if !undo_errors.is_empty() && restored == 0 {
+            if undo_errors.is_empty() {
+                let _ = self.db.delete_run_manifest(&last_run.id);
+            } else if restored == 0 {
                 return Err(EngineError::PlanChanged(format!(
                     "Undo could not restore files: {}",
                     undo_errors.join("; ")
@@ -933,15 +1077,40 @@ impl SynveroService {
             }
             _ => synvero_core::DEFAULT_VERSIONS_DIR,
         };
-        crate::browser::restore_archived_version(
-            &job.target.path,
-            folder,
-            archived_relative_path,
-            original_relative_path,
-        )
-        .map_err(|msg| EngineError::EndpointUnavailable {
-            side: "target",
-            reason: msg,
+        // R07: Enforce the exact same canonical endpoint locking and target identity marker
+        // verification as Sync and Undo before overwriting any file from the version browser.
+        self.with_endpoint_locks(&[&job.target.path], || {
+            let target_ep = crate::open_endpoint_resolved(&job.target.path, job.symlink_policy)?;
+            match target_ep.probe(
+                job.target.expected_marker_id.as_deref(),
+                job.target.require_marker,
+            ) {
+                synvero_core::ProbeStatus::Ready { .. } => {}
+                synvero_core::ProbeStatus::TargetIdentityMismatch { expected, actual } => {
+                    return Err(EngineError::IdentityMismatch {
+                        side: "target",
+                        expected,
+                        actual,
+                    });
+                }
+                synvero_core::ProbeStatus::TargetUnavailable { reason } => {
+                    return Err(EngineError::EndpointUnavailable {
+                        side: "target",
+                        reason,
+                    });
+                }
+            }
+
+            crate::browser::restore_archived_version(
+                &job.target.path,
+                folder,
+                archived_relative_path,
+                original_relative_path,
+            )
+            .map_err(|msg| EngineError::EndpointUnavailable {
+                side: "target",
+                reason: msg,
+            })
         })
     }
 

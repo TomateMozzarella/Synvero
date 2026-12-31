@@ -284,6 +284,16 @@ impl Endpoint for SftpEndpoint {
         reader: &mut dyn Read,
         modified_ms: i64,
     ) -> Result<u64, StorageError> {
+        self.write_atomic_expected_size(relative_path, reader, modified_ms, None)
+    }
+
+    fn write_atomic_expected_size(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
+        modified_ms: i64,
+        expected_size: Option<u64>,
+    ) -> Result<u64, StorageError> {
         let full = self.remote_path(relative_path)?;
         let parent = full.rsplit_once('/').map(|(p, _)| p).unwrap_or("/");
         // P1-11: Unique sibling staging filename + two-phase upload/publish so a local read error
@@ -346,6 +356,22 @@ impl Endpoint for SftpEndpoint {
                 path: full,
                 source: io::Error::other(String::from_utf8_lossy(&out.stderr).to_string()),
             });
+        }
+
+        // R06: Verify staged byte count against expected_size BEFORE publishing.
+        if let Some(exp) = expected_size {
+            if written != exp {
+                let _ = self
+                    .ssh_cmd()
+                    .arg(format!("rm -f -- {}", shell_quote(&tmp)))
+                    .output();
+                return Err(StorageError::Io {
+                    path: full,
+                    source: io::Error::other(format!(
+                        "SFTP upload size mismatch (expected {exp} bytes, staged {written} bytes); aborting before publish"
+                    )),
+                });
+            }
         }
 
         // Phase 2: Verify staged size matches written bytes, apply mtime, then atomically publish.

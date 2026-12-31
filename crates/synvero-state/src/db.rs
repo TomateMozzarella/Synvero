@@ -7,7 +7,7 @@ use synvero_core::{BaselineEntry, ConflictKind, ConflictRecord, RunRecord, RunSt
 use thiserror::Error;
 
 /// Durable per-file record of every action performed during a sync run, enabling exact
-/// run-scoped Undo without time-window guessing (P1-08).
+/// run-scoped Undo bound to endpoint identity and prior baseline state (P1-08, R01, R02, R03).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunManifestEntry {
     pub run_id: String,
@@ -19,6 +19,12 @@ pub struct RunManifestEntry {
     pub archive_path: Option<String>,
     pub new_size: Option<u64>,
     pub new_modified_ms: Option<i64>,
+    pub source_root: String,
+    pub target_root: String,
+    pub target_marker_id: Option<String>,
+    pub prior_baseline_size: Option<u64>,
+    pub prior_baseline_modified_ms: Option<i64>,
+    pub prior_baseline_hash: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -86,7 +92,8 @@ impl StateDb {
                 files_deleted INTEGER NOT NULL,
                 bytes_transferred INTEGER NOT NULL,
                 error_count INTEGER NOT NULL,
-                message TEXT
+                message TEXT,
+                parent_run_id TEXT
             );
 
             CREATE INDEX IF NOT EXISTS idx_run_history_job_started
@@ -102,7 +109,13 @@ impl StateDb {
                 rename_from TEXT,
                 archive_path TEXT,
                 new_size INTEGER,
-                new_modified_ms INTEGER
+                new_modified_ms INTEGER,
+                source_root TEXT NOT NULL DEFAULT '',
+                target_root TEXT NOT NULL DEFAULT '',
+                target_marker_id TEXT,
+                prior_baseline_size INTEGER,
+                prior_baseline_modified_ms INTEGER,
+                prior_baseline_hash TEXT
             );
 
             CREATE INDEX IF NOT EXISTS idx_run_manifest_run
@@ -123,6 +136,29 @@ impl StateDb {
             );
             "#,
         )?;
+        // Idempotent additive column migrations for existing pre-0.9.20 databases.
+        let _ = conn.execute("ALTER TABLE run_history ADD COLUMN parent_run_id TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE run_manifest ADD COLUMN source_root TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE run_manifest ADD COLUMN target_root TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute("ALTER TABLE run_manifest ADD COLUMN target_marker_id TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE run_manifest ADD COLUMN prior_baseline_size INTEGER",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE run_manifest ADD COLUMN prior_baseline_modified_ms INTEGER",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE run_manifest ADD COLUMN prior_baseline_hash TEXT",
+            [],
+        );
         Ok(())
     }
 
@@ -334,6 +370,37 @@ impl StateDb {
         Ok(())
     }
 
+    pub fn record_sub_run(
+        &self,
+        record: &RunRecord,
+        parent_run_id: &str,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO run_history (
+                id, job_id, job_name, mode, started_at_ms, finished_at_ms, status,
+                files_copied, files_updated, files_deleted, bytes_transferred, error_count, message, parent_run_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                record.id,
+                record.job_id,
+                record.job_name,
+                mode_to_str(record.mode),
+                record.started_at_ms,
+                record.finished_at_ms,
+                status_to_str(record.status),
+                record.files_copied,
+                record.files_updated,
+                record.files_deleted,
+                record.bytes_transferred as i64,
+                record.error_count,
+                record.message,
+                parent_run_id,
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn list_runs(&self, job_id: Option<&str>, limit: usize) -> Result<Vec<RunRecord>, DbError> {
         let conn = self.conn.lock().unwrap();
         let mut records = Vec::new();
@@ -341,7 +408,7 @@ impl StateDb {
             let mut stmt = conn.prepare(
                 "SELECT id, job_id, job_name, mode, started_at_ms, finished_at_ms, status,
                         files_copied, files_updated, files_deleted, bytes_transferred, error_count, message
-                 FROM run_history WHERE job_id = ?1 ORDER BY started_at_ms DESC LIMIT ?2",
+                 FROM run_history WHERE job_id = ?1 AND parent_run_id IS NULL ORDER BY started_at_ms DESC LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![jid, limit as i64], map_run_row)?;
             for row in rows {
@@ -351,7 +418,7 @@ impl StateDb {
             let mut stmt = conn.prepare(
                 "SELECT id, job_id, job_name, mode, started_at_ms, finished_at_ms, status,
                         files_copied, files_updated, files_deleted, bytes_transferred, error_count, message
-                 FROM run_history ORDER BY started_at_ms DESC LIMIT ?1",
+                 FROM run_history WHERE parent_run_id IS NULL ORDER BY started_at_ms DESC LIMIT ?1",
             )?;
             let rows = stmt.query_map(params![limit as i64], map_run_row)?;
             for row in rows {
@@ -366,19 +433,21 @@ impl StateDb {
         let mut stmt = conn.prepare(
             "SELECT id, job_id, job_name, mode, started_at_ms, finished_at_ms, status,
                     files_copied, files_updated, files_deleted, bytes_transferred, error_count, message
-             FROM run_history WHERE job_id = ?1 ORDER BY started_at_ms DESC LIMIT 1",
+             FROM run_history WHERE job_id = ?1 AND parent_run_id IS NULL ORDER BY started_at_ms DESC LIMIT 1",
         )?;
         stmt.query_row([job_id], map_run_row)
             .optional()
             .map_err(DbError::from)
     }
+
     pub fn insert_run_manifest_entry(&self, entry: &RunManifestEntry) -> Result<(), DbError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             r#"
             INSERT INTO run_manifest
-                (run_id, job_id, side, action, relative_path, rename_from, archive_path, new_size, new_modified_ms)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                (run_id, job_id, side, action, relative_path, rename_from, archive_path, new_size, new_modified_ms,
+                 source_root, target_root, target_marker_id, prior_baseline_size, prior_baseline_modified_ms, prior_baseline_hash)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
             "#,
             params![
                 entry.run_id,
@@ -390,6 +459,12 @@ impl StateDb {
                 entry.archive_path,
                 entry.new_size.map(|v| v as i64),
                 entry.new_modified_ms,
+                entry.source_root,
+                entry.target_root,
+                entry.target_marker_id,
+                entry.prior_baseline_size.map(|v| v as i64),
+                entry.prior_baseline_modified_ms,
+                entry.prior_baseline_hash,
             ],
         )?;
         Ok(())
@@ -399,7 +474,8 @@ impl StateDb {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             r#"
-            SELECT run_id, job_id, side, action, relative_path, rename_from, archive_path, new_size, new_modified_ms
+            SELECT run_id, job_id, side, action, relative_path, rename_from, archive_path, new_size, new_modified_ms,
+                   source_root, target_root, target_marker_id, prior_baseline_size, prior_baseline_modified_ms, prior_baseline_hash
             FROM run_manifest
             WHERE run_id = ?1
             ORDER BY id DESC
@@ -416,6 +492,12 @@ impl StateDb {
                 archive_path: row.get(6)?,
                 new_size: row.get::<_, Option<i64>>(7)?.map(|v| v as u64),
                 new_modified_ms: row.get(8)?,
+                source_root: row.get(9)?,
+                target_root: row.get(10)?,
+                target_marker_id: row.get(11)?,
+                prior_baseline_size: row.get::<_, Option<i64>>(12)?.map(|v| v as u64),
+                prior_baseline_modified_ms: row.get(13)?,
+                prior_baseline_hash: row.get(14)?,
             })
         })?;
         let mut out = Vec::new();
@@ -423,6 +505,12 @@ impl StateDb {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub fn delete_run_manifest(&self, run_id: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM run_manifest WHERE run_id = ?1", params![run_id])?;
+        Ok(())
     }
 }
 

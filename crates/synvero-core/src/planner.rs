@@ -159,7 +159,7 @@ pub fn build_plan(
         source.len(),
     );
 
-    let fingerprint = compute_plan_fingerprint(&job.id, job.mode, &items);
+    let fingerprint = compute_plan_fingerprint_for_job(job, &items);
 
     SyncPlan {
         job_id: job.id.clone(),
@@ -172,8 +172,56 @@ pub fn build_plan(
     }
 }
 
-/// P0-06: Deterministic BLAKE3 fingerprint of a planned action list so execution confirmed from
-/// a preview can reject stale plans if files changed between preview and execution.
+/// R04 / P0-06: Deterministic BLAKE3 fingerprint of a planned action list bound to endpoint
+/// identities (paths + markers), sync mode, comparison method, and deletion policy.
+pub fn compute_plan_fingerprint_for_job(job: &JobConfig, items: &[PlanItem]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(job.id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(format!("{:?}", job.mode).as_bytes());
+    hasher.update(b"\0");
+    hasher.update(job.source.path.trim().as_bytes());
+    hasher.update(b"\0");
+    if let Some(m) = &job.source.expected_marker_id {
+        hasher.update(m.as_bytes());
+    }
+    hasher.update(b"\0");
+    hasher.update(job.target.path.trim().as_bytes());
+    hasher.update(b"\0");
+    if let Some(m) = &job.target.expected_marker_id {
+        hasher.update(m.as_bytes());
+    }
+    hasher.update(b"\0");
+    hasher.update(
+        format!(
+            "{:?}|{:?}|{}|{}\0",
+            job.compare_method,
+            job.deletion_policy,
+            job.source.require_marker,
+            job.target.require_marker
+        )
+        .as_bytes(),
+    );
+    for item in items {
+        hasher.update(item.relative_path.as_bytes());
+        hasher.update(b"|");
+        if let Some(from) = &item.from_relative_path {
+            hasher.update(from.as_bytes());
+        }
+        hasher.update(b"|");
+        hasher.update(format!("{:?}", item.action).as_bytes());
+        hasher.update(b"|");
+        hasher.update(
+            format!(
+                "{:?}|{:?}|{:?}|{:?}\n",
+                item.source_size, item.target_size, item.source_modified_ms, item.target_modified_ms
+            )
+            .as_bytes(),
+        );
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
 pub fn compute_plan_fingerprint(job_id: &str, mode: SyncMode, items: &[PlanItem]) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(job_id.as_bytes());
@@ -189,7 +237,13 @@ pub fn compute_plan_fingerprint(job_id: &str, mode: SyncMode, items: &[PlanItem]
         hasher.update(b"|");
         hasher.update(format!("{:?}", item.action).as_bytes());
         hasher.update(b"|");
-        hasher.update(format!("{:?}|{:?}|{:?}|{:?}\n", item.source_size, item.target_size, item.source_modified_ms, item.target_modified_ms).as_bytes());
+        hasher.update(
+            format!(
+                "{:?}|{:?}|{:?}|{:?}\n",
+                item.source_size, item.target_size, item.source_modified_ms, item.target_modified_ms
+            )
+            .as_bytes(),
+        );
     }
     hasher.finalize().to_hex().to_string()
 }

@@ -108,7 +108,7 @@ pub fn sync_file_delta(
             )));
         }
         if let Ok(mtime) = src_meta.modified() {
-            let _ = staged.set_modified(mtime);
+            staged.set_modified(mtime)?;
         }
         drop(staged);
         drop(old_dst);
