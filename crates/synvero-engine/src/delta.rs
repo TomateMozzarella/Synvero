@@ -41,6 +41,20 @@ pub fn sync_file_delta(
     target_path: &Path,
     block_size: usize,
 ) -> io::Result<DeltaStats> {
+    sync_file_delta_verified(source_path, target_path, block_size, None, None)
+}
+
+/// Verified & cancellable variant of `sync_file_delta` (W02, P1-18):
+/// checks `cancel_flag` during reconstruction and verifies the streamed source BLAKE3 hash
+/// matches `expected_src_hash` BEFORE atomically replacing `target_path`.
+pub fn sync_file_delta_verified(
+    source_path: &Path,
+    target_path: &Path,
+    block_size: usize,
+    expected_src_hash: Option<&str>,
+    cancel_flag: Option<&std::sync::atomic::AtomicBool>,
+) -> io::Result<DeltaStats> {
+    use std::sync::atomic::Ordering;
     let bs = block_size.max(4096);
     let target_hashes = compute_block_hashes(target_path, bs)?;
     let src_meta = fs::metadata(source_path)?;
@@ -70,6 +84,9 @@ pub fn sync_file_delta(
         let mut block_idx = 0usize;
 
         loop {
+            if cancel_flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return Err(io::Error::other("sync cancelled by user"));
+            }
             let n = read_full(&mut src, &mut src_buf)?;
             if n == 0 {
                 break;
@@ -107,6 +124,14 @@ pub fn sync_file_delta(
                 "staged delta size mismatch: expected {src_len}, got {staged_len}"
             )));
         }
+        let content_hash = full_hasher.finalize().to_hex().to_string();
+        if let Some(exp_h) = expected_src_hash {
+            if content_hash != exp_h {
+                return Err(io::Error::other(format!(
+                    "Source file content hash changed during delta sync (expected {exp_h}, actual {content_hash}); aborting before publish"
+                )));
+            }
+        }
         if let Ok(mtime) = src_meta.modified() {
             staged.set_modified(mtime)?;
         }
@@ -120,7 +145,7 @@ pub fn sync_file_delta(
             changed_blocks,
             bytes_written,
             bytes_saved,
-            content_hash: full_hasher.finalize().to_hex().to_string(),
+            content_hash,
         })
     })();
 

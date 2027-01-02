@@ -163,6 +163,7 @@ impl WebDavEndpoint {
             format!("{base_trimmed}/{}", rel_dir.trim_matches('/'))
         };
         let mut saw_self = false;
+        let mut seen_children = std::collections::HashSet::new();
 
         for item in parsed {
             let href_path = url_path_only(&item.href);
@@ -188,6 +189,16 @@ impl WebDavEndpoint {
             };
 
             if trimmed_href == expected_self || rel_raw == rel_dir {
+                // W11: Duplicate self-entries are ambiguous and rejected.
+                if saw_self {
+                    return Err(StorageError::Io {
+                        path: url,
+                        source: io::Error::other(format!(
+                            "Ambiguous WebDAV PROPFIND response: duplicate self entry '{}'",
+                            item.href
+                        )),
+                    });
+                }
                 // V12: The requested directory's self-entry MUST be a collection; a regular file
                 // must never be mistaken for an empty directory.
                 if !item.is_collection {
@@ -209,6 +220,32 @@ impl WebDavEndpoint {
                 Ok(n) => n,
                 Err(_) => continue,
             };
+            // W12: Strict Depth: 1 check — every non-self entry MUST be an immediate child of `rel_dir`.
+            let is_direct_child = if rel_dir.is_empty() {
+                !normalized.contains('/')
+            } else {
+                let prefix = format!("{rel_dir}/");
+                normalized
+                    .strip_prefix(&prefix)
+                    .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+            };
+            if !is_direct_child {
+                return Err(StorageError::Io {
+                    path: url,
+                    source: io::Error::other(format!(
+                        "WebDAV Depth: 1 PROPFIND for '/{expected_self}' returned non-direct descendant '{normalized}'"
+                    )),
+                });
+            }
+            // W11: Reject duplicate entries for the same child path (e.g. conflicting sizes).
+            if !seen_children.insert(normalized.clone()) {
+                return Err(StorageError::Io {
+                    path: url,
+                    source: io::Error::other(format!(
+                        "Ambiguous WebDAV PROPFIND response: duplicate entry for '{normalized}'"
+                    )),
+                });
+            }
             if is_internal_artifact(&normalized) {
                 continue;
             }
@@ -255,8 +292,9 @@ impl WebDavEndpoint {
         relative_path: &str,
         reader: &mut dyn Read,
         expected_size: Option<u64>,
+        expected_hash: Option<&str>,
         allow_overwrite: bool,
-    ) -> Result<u64, StorageError> {
+    ) -> Result<(u64, String), StorageError> {
         self.ensure_parent_dirs(relative_path)?;
         let url = self.url_for(relative_path)?;
 
@@ -268,27 +306,33 @@ impl WebDavEndpoint {
         };
         let temp_url = self.url_for(&temp_rel)?;
 
-        struct CountingReader<'a> {
+        struct CountingHashingReader<'a> {
             inner: &'a mut dyn Read,
             bytes: u64,
+            hasher: blake3::Hasher,
         }
-        impl Read for CountingReader<'_> {
+        impl Read for CountingHashingReader<'_> {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
                 let n = self.inner.read(buf)?;
-                self.bytes += n as u64;
+                if n > 0 {
+                    self.bytes += n as u64;
+                    self.hasher.update(&buf[..n]);
+                }
                 Ok(n)
             }
         }
 
-        let mut counting = CountingReader {
+        let mut counting = CountingHashingReader {
             inner: reader,
             bytes: 0,
+            hasher: blake3::Hasher::new(),
         };
         let put_res = self
             .req("PUT", &temp_url)
             .set("Content-Type", "application/octet-stream")
             .send(&mut counting);
         let written = counting.bytes;
+        let actual_hash = counting.hasher.finalize().to_hex().to_string();
 
         if let Err(e) = put_res {
             let _ = self.req("DELETE", &temp_url).call();
@@ -306,6 +350,19 @@ impl WebDavEndpoint {
                     path: url,
                     source: io::Error::other(format!(
                         "WebDAV upload size mismatch (expected {exp} bytes, staged {written} bytes); aborting before MOVE"
+                    )),
+                });
+            }
+        }
+
+        // W02: Verify staged BLAKE3 content hash BEFORE MOVE.
+        if let Some(exp_h) = expected_hash {
+            if actual_hash != exp_h {
+                let _ = self.req("DELETE", &temp_url).call();
+                return Err(StorageError::Io {
+                    path: url,
+                    source: io::Error::other(format!(
+                        "WebDAV upload content hash mismatch (expected {exp_h}, staged {actual_hash}); aborting before MOVE"
                     )),
                 });
             }
@@ -335,7 +392,7 @@ impl WebDavEndpoint {
                 source: io::Error::other(format!("WebDAV atomic MOVE failed: {e}")),
             });
         }
-        Ok(written)
+        Ok((written, actual_hash))
     }
 }
 
@@ -417,9 +474,12 @@ impl Endpoint for WebDavEndpoint {
 
     fn open_read(&self, relative_path: &str) -> Result<(Box<dyn Read + Send>, i64), StorageError> {
         let url = self.url_for(relative_path)?;
-        let resp = self.req("GET", &url).call().map_err(|e| StorageError::Io {
-            path: url.clone(),
-            source: io::Error::other(e.to_string()),
+        let resp = self.req("GET", &url).call().map_err(|e| match e {
+            ureq::Error::Status(404, _) => StorageError::NotFound(url.clone()),
+            other => StorageError::Io {
+                path: url.clone(),
+                source: io::Error::other(other.to_string()),
+            },
         })?;
         let modified_ms = resp
             .header("Last-Modified")
@@ -446,7 +506,26 @@ impl Endpoint for WebDavEndpoint {
         _modified_ms: i64,
         expected_size: Option<u64>,
     ) -> Result<u64, StorageError> {
-        self.write_staged_dav(relative_path, reader, expected_size, true)
+        self.write_staged_dav(relative_path, reader, expected_size, None, true)
+            .map(|(n, _)| n)
+    }
+
+    fn write_staged_verified(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
+        _modified_ms: i64,
+        expected_size: Option<u64>,
+        expected_hash: Option<&str>,
+        allow_overwrite: bool,
+    ) -> Result<(u64, String), StorageError> {
+        self.write_staged_dav(
+            relative_path,
+            reader,
+            expected_size,
+            expected_hash,
+            allow_overwrite,
+        )
     }
 
     fn write_new_exclusive(
@@ -458,7 +537,8 @@ impl Endpoint for WebDavEndpoint {
     ) -> Result<u64, StorageError> {
         // V13: Publish with `Overwrite: F` so the WebDAV server atomically rejects collisions
         // (HTTP 412 Precondition Failed) instead of overwriting a file created after scan.
-        self.write_staged_dav(relative_path, reader, expected_size, false)
+        self.write_staged_dav(relative_path, reader, expected_size, None, false)
+            .map(|(n, _)| n)
     }
 
     fn archive_before_overwrite(
@@ -500,6 +580,36 @@ impl Endpoint for WebDavEndpoint {
                 source: io::Error::other(e.to_string()),
             })?;
         Ok(())
+    }
+
+    fn rename_file_exclusive(
+        &self,
+        from_relative: &str,
+        to_relative: &str,
+    ) -> Result<(), StorageError> {
+        // W21: Use MOVE with `Overwrite: F` so the WebDAV server atomically rejects collisions.
+        self.ensure_parent_dirs(to_relative)?;
+        let from_url = self.url_for(from_relative)?;
+        let to_url = self.url_for(to_relative)?;
+        match self
+            .req("MOVE", &from_url)
+            .set("Destination", &to_url)
+            .set("Overwrite", "F")
+            .call()
+        {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(412, _)) => Err(StorageError::Io {
+                path: to_url,
+                source: io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("Destination '{to_relative}' already exists on WebDAV server (HTTP 412)"),
+                ),
+            }),
+            Err(e) => Err(StorageError::Io {
+                path: from_url,
+                source: io::Error::other(format!("WebDAV exclusive MOVE failed: {e}")),
+            }),
+        }
     }
 }
 

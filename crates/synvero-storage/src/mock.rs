@@ -158,6 +158,86 @@ impl Endpoint for MockEndpoint {
         Ok(len)
     }
 
+    fn write_atomic_expected_size(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
+        modified_ms: i64,
+        expected_size: Option<u64>,
+    ) -> Result<u64, StorageError> {
+        self.write_staged_verified(relative_path, reader, modified_ms, expected_size, None, true)
+            .map(|(n, _)| n)
+    }
+
+    fn write_staged_verified(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
+        modified_ms: i64,
+        expected_size: Option<u64>,
+        expected_hash: Option<&str>,
+        allow_overwrite: bool,
+    ) -> Result<(u64, String), StorageError> {
+        let norm = normalize_relative_path(relative_path)?;
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf).map_err(|source| StorageError::Io {
+            path: norm.clone(),
+            source,
+        })?;
+        let len = buf.len() as u64;
+        if let Some(exp) = expected_size {
+            if len != exp {
+                return Err(StorageError::Io {
+                    path: norm,
+                    source: std::io::Error::other(format!(
+                        "size mismatch: expected {exp}, got {len}"
+                    )),
+                });
+            }
+        }
+        let hash = blake3::hash(&buf).to_hex().to_string();
+        if let Some(exp_h) = expected_hash {
+            if hash != exp_h {
+                return Err(StorageError::Io {
+                    path: norm,
+                    source: std::io::Error::other(format!(
+                        "content hash mismatch: expected {exp_h}, got {hash}"
+                    )),
+                });
+            }
+        }
+        let mut state = self.state.lock().unwrap();
+        if !allow_overwrite && state.files.contains_key(&norm) {
+            return Err(StorageError::Io {
+                path: norm,
+                source: std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "destination already exists",
+                ),
+            });
+        }
+        state.files.insert(norm, (buf, modified_ms));
+        Ok((len, hash))
+    }
+
+    fn write_new_exclusive(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
+        modified_ms: i64,
+        expected_size: Option<u64>,
+    ) -> Result<u64, StorageError> {
+        self.write_staged_verified(
+            relative_path,
+            reader,
+            modified_ms,
+            expected_size,
+            None,
+            false,
+        )
+        .map(|(n, _)| n)
+    }
+
     fn archive_before_overwrite(
         &self,
         relative_path: &str,
@@ -185,6 +265,31 @@ impl Endpoint for MockEndpoint {
         let from = normalize_relative_path(from_relative)?;
         let to = normalize_relative_path(to_relative)?;
         let mut state = self.state.lock().unwrap();
+        let entry = state
+            .files
+            .remove(&from)
+            .ok_or(StorageError::NotFound(from))?;
+        state.files.insert(to, entry);
+        Ok(())
+    }
+
+    fn rename_file_exclusive(
+        &self,
+        from_relative: &str,
+        to_relative: &str,
+    ) -> Result<(), StorageError> {
+        let from = normalize_relative_path(from_relative)?;
+        let to = normalize_relative_path(to_relative)?;
+        let mut state = self.state.lock().unwrap();
+        if state.files.contains_key(&to) {
+            return Err(StorageError::Io {
+                path: to,
+                source: std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "destination already exists",
+                ),
+            });
+        }
         let entry = state
             .files
             .remove(&from)

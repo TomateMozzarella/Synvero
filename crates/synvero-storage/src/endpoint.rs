@@ -129,7 +129,13 @@ pub trait Endpoint: Send + Sync {
                 })?;
                 Ok(Some((size, modified_ms)))
             }
-            Err(_) => Ok(None),
+            Err(StorageError::NotFound(_)) => Ok(None),
+            Err(StorageError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Ok(None)
+            }
+            Err(err) => Err(err),
         }
     }
 
@@ -165,8 +171,34 @@ pub trait Endpoint: Send + Sync {
         Ok(bytes)
     }
 
+    /// Atomically stages `reader`, verifies exact byte length (`expected_size`) AND BLAKE3 content
+    /// digest (`expected_hash`) BEFORE publishing/replacing `relative_path`, and returns `(bytes, blake3_hex)`.
+    /// When `allow_overwrite` is `false`, publication MUST fail atomically with `AlreadyExists` if the
+    /// destination already exists.
+    fn write_staged_verified(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
+        modified_ms: i64,
+        expected_size: Option<u64>,
+        expected_hash: Option<&str>,
+        allow_overwrite: bool,
+    ) -> Result<(u64, String), StorageError> {
+        let _ = (
+            relative_path,
+            reader,
+            modified_ms,
+            expected_size,
+            expected_hash,
+            allow_overwrite,
+        );
+        Err(StorageError::Unsupported(
+            "Endpoint does not support pre-publish verified staging".into(),
+        ))
+    }
+
     /// Like `write_atomic_expected_size`, but atomically refuses to overwrite an already-existing
-    /// file (used for `AddOnly` so a file created after scan is never clobbered — N05).
+    /// file (used for all new-file creations so a file created after scan is never clobbered).
     fn write_new_exclusive(
         &self,
         relative_path: &str,
@@ -174,16 +206,10 @@ pub trait Endpoint: Send + Sync {
         modified_ms: i64,
         expected_size: Option<u64>,
     ) -> Result<u64, StorageError> {
-        if self.stat_file(relative_path)?.is_some() {
-            return Err(StorageError::Io {
-                path: relative_path.to_string(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    format!("Destination file '{relative_path}' already exists; AddOnly refuses to overwrite"),
-                ),
-            });
-        }
-        self.write_atomic_expected_size(relative_path, reader, modified_ms, expected_size)
+        let _ = (relative_path, reader, modified_ms, expected_size);
+        Err(StorageError::Unsupported(
+            "Endpoint does not guarantee atomic exclusive file creation".into(),
+        ))
     }
 
     /// Preserves an existing file before overwriting according to `policy`.
@@ -204,29 +230,43 @@ pub trait Endpoint: Send + Sync {
         Ok(None)
     }
 
+    /// Archives an existing file according to `policy` WITHOUT pruning older versions yet (W09).
+    /// Callers must call `prune_archived_versions` only after replacement/deletion and metadata
+    /// persistence succeed.
+    fn archive_without_pruning(
+        &self,
+        relative_path: &str,
+        policy: &DeletionPolicy,
+    ) -> Result<Option<String>, StorageError> {
+        self.archive_before_overwrite_returning_path(relative_path, policy)
+    }
+
+    /// Applies retention pruning for `relative_path` after a verified update/delete/restore succeeds (W08/W09).
+    fn prune_archived_versions(
+        &self,
+        _relative_path: &str,
+        _policy: &DeletionPolicy,
+    ) -> Result<(), StorageError> {
+        Ok(())
+    }
+
     /// Deletes a file at `relative_path` permanently.
     fn delete_file(&self, relative_path: &str) -> Result<(), StorageError>;
 
     /// Renames or moves a file in place within this endpoint.
     fn rename_file(&self, from_relative: &str, to_relative: &str) -> Result<(), StorageError>;
 
-    /// Atomically renames a file without replacing an existing destination (V04).
+    /// Atomically renames a file without replacing an existing destination (V04, W21).
     /// Fails with `AlreadyExists` if `to_relative` already exists.
     fn rename_file_exclusive(
         &self,
         from_relative: &str,
         to_relative: &str,
     ) -> Result<(), StorageError> {
-        if self.stat_file(to_relative)?.is_some() {
-            return Err(StorageError::Io {
-                path: to_relative.to_string(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    format!("Destination '{to_relative}' already exists; refusing to overwrite during rename"),
-                ),
-            });
-        }
-        self.rename_file(from_relative, to_relative)
+        let _ = (from_relative, to_relative);
+        Err(StorageError::Unsupported(
+            "Endpoint does not guarantee atomic exclusive rename".into(),
+        ))
     }
 
     /// Returns available free space in bytes on the target filesystem if supported.
@@ -254,6 +294,18 @@ pub trait Endpoint: Send + Sync {
                 "symlinks are not supported by this endpoint",
             ),
         })
+    }
+
+    /// Atomically creates a symbolic link at `relative_path` without replacing any existing entry.
+    fn write_symlink_exclusive(
+        &self,
+        relative_path: &str,
+        _link_target: &str,
+    ) -> Result<(), StorageError> {
+        let _ = relative_path;
+        Err(StorageError::Unsupported(
+            "Endpoint does not guarantee atomic exclusive symlink creation".into(),
+        ))
     }
 
     /// Reads platform file permissions (POSIX mode bits on Unix, readonly flag on Windows).

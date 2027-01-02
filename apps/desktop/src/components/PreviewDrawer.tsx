@@ -1,11 +1,15 @@
 import { useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, Play, ShieldAlert, X } from "lucide-react";
-import type { ActionKind, LanguagePreference, SyncPlan } from "../lib/ipc.generated";
+import type { ActionKind, LanguagePreference, PlanItem, SyncPlan } from "../lib/ipc.generated";
 import { formatBytes } from "../lib/api";
 import { getTranslations } from "../i18n/translations";
 import { ExpandableSearch } from "./ExpandableSearch";
 import { HoldToConfirmButton } from "./HoldToConfirmButton";
 import { SegmentedTabs } from "./SegmentedTabs";
+
+function getItemKey(item: PlanItem): string {
+  return item.action_id || `${item.target_id ?? "primary"}|${item.action}|${item.relative_path}`;
+}
 
 interface Props {
   language: LanguagePreference;
@@ -59,11 +63,11 @@ export function PreviewDrawer({
     });
   }, [plan.items, actionFilter, searchQuery]);
 
-  const toggleSkip = (relPath: string) => {
+  const toggleSkip = (itemKey: string) => {
     setSkippedPaths((prev) => {
       const next = new Set(prev);
-      if (next.has(relPath)) next.delete(relPath);
-      else next.add(relPath);
+      if (next.has(itemKey)) next.delete(itemKey);
+      else next.add(itemKey);
       return next;
     });
   };
@@ -157,7 +161,7 @@ export function PreviewDrawer({
               </button>
               <button
                 type="button"
-                onClick={() => setSkippedPaths(new Set(plan.items.map((i) => i.relative_path)))}
+                onClick={() => setSkippedPaths(new Set(plan.items.map((i) => getItemKey(i))))}
                 className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 {t.selectNone}
@@ -192,10 +196,11 @@ export function PreviewDrawer({
               <div style={{ height: totalHeight, position: "relative" }}>
                 {visibleSlice.map((item, offset) => {
                   const idx = startIdx + offset;
-                  const skipped = skippedPaths.has(item.relative_path);
+                  const itemKey = getItemKey(item);
+                  const skipped = skippedPaths.has(itemKey);
                   return (
                     <div
-                      key={item.relative_path}
+                      key={itemKey}
                       style={{
                         position: "absolute",
                         top: idx * ROW_HEIGHT,
@@ -211,7 +216,7 @@ export function PreviewDrawer({
                         <input
                           type="checkbox"
                           checked={!skipped}
-                          onChange={() => toggleSkip(item.relative_path)}
+                          onChange={() => toggleSkip(itemKey)}
                           className="h-4 w-4 shrink-0 rounded border-slate-300 accent-sky-600 dark:border-slate-700"
                         />
                         <div className="min-w-0">

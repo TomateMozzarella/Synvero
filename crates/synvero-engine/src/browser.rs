@@ -226,11 +226,24 @@ fn infer_original_relative_path(archived_rel: &str) -> String {
 }
 
 fn is_version_stamp(s: &str) -> bool {
-    // Format: YYYYMMDD-HHMMSS-mmm (19 chars)
-    s.len() == 19
-        && s.as_bytes()[8] == b'-'
-        && s.as_bytes()[15] == b'-'
-        && s.bytes().enumerate().all(|(i, b)| i == 8 || i == 15 || b.is_ascii_digit())
+    // Format: YYYYMMDD-HHMMSS-mmm (19 chars) with optional `-N` collision suffix.
+    let Some(base) = s.get(..19) else {
+        return false;
+    };
+    let valid_base = base.as_bytes()[8] == b'-'
+        && base.as_bytes()[15] == b'-'
+        && base
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| i == 8 || i == 15 || b.is_ascii_digit());
+    if !valid_base {
+        return false;
+    }
+    let rest = &s[19..];
+    rest.is_empty()
+        || rest
+            .strip_prefix('-')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[cfg(test)]
@@ -241,6 +254,10 @@ mod tests {
     fn infers_original_path_from_version_stamp() {
         assert_eq!(
             infer_original_relative_path("docs/report.20261225-210500-123.pdf"),
+            "docs/report.pdf"
+        );
+        assert_eq!(
+            infer_original_relative_path("docs/report.20261225-210500-123-1.pdf"),
             "docs/report.pdf"
         );
         assert_eq!(

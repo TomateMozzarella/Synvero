@@ -134,13 +134,21 @@ export type ConflictKind = "both_modified" | "both_created_different" | "modifie
 
 export type ConflictResolution = "keep_source" | "keep_target" | "keep_both";
 
-export type ConflictRecord = { id: string, job_id: string, job_name: string, relative_path: string, kind: ConflictKind, source_size: number | null, source_modified_ms: number | null, target_size: number | null, target_modified_ms: number | null, detected_at_ms: number, };
+export type ConflictRecord = { id: string, job_id: string, job_name: string, relative_path: string, kind: ConflictKind, source_size: number | null, source_modified_ms: number | null, target_size: number | null, target_modified_ms: number | null, source_hash: string | null, target_hash: string | null, detected_at_ms: number, };
 
 export type PlanItem = { relative_path: string, 
 /**
  * Set for `RenameOnTarget` actions: original path on target to rename from.
  */
-from_relative_path: string | null, action: ActionKind, source_size: number | null, target_size: number | null, source_modified_ms: number | null, target_modified_ms: number | null, conflict_kind: ConflictKind | null, reason: string, };
+from_relative_path: string | null, action: ActionKind, source_size: number | null, target_size: number | null, source_modified_ms: number | null, target_modified_ms: number | null, conflict_kind: ConflictKind | null, reason: string, 
+/**
+ * Target scope identifier (`None` for primary target; extra target path for fan-out items).
+ */
+target_id: string | null, 
+/**
+ * Unique per-target action identifier (`<target_scope>|<action>|<relative_path>`).
+ */
+action_id: string, };
 
 export type PlanSummary = { total_actions: number, files_to_copy: number, files_to_update: number, files_to_delete: number, files_to_rename: number, conflicts_detected: number, bytes_to_transfer: number, unchanged_files: number, };
 

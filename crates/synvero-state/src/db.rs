@@ -33,10 +33,45 @@ pub struct RunManifestEntry {
     pub prior_baseline_hash: Option<String>,
 }
 
+/// Independent archive integrity record persisted outside `run_manifest` so the version browser
+/// can verify archived copies even for older runs (W06).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchivedVersionRecord {
+    pub job_id: String,
+    pub target_root: String,
+    pub archive_rel_path: String,
+    pub original_rel_path: String,
+    pub size: u64,
+    pub hash: String,
+    pub created_at_ms: i64,
+}
+
+/// Persisted endpoint, sync mode, and comparison method binding for baseline trust (V07, W17, W20).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobBindingState {
+    pub resolved_source_root: String,
+    pub resolved_target_root: String,
+    pub last_mode: String,
+    pub last_compare_method: String,
+}
+
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error("SQLite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+}
+
+fn ensure_column(conn: &Connection, table: &str, col: &str, ddl: &str) -> Result<(), DbError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let exists = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .any(|name| name == col);
+    if !exists {
+        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {ddl}"), [])?;
+    }
+    Ok(())
 }
 
 pub struct StateDb {
@@ -88,7 +123,20 @@ impl StateDb {
             CREATE TABLE IF NOT EXISTS job_endpoint_state (
                 job_id TEXT PRIMARY KEY,
                 resolved_source_root TEXT NOT NULL,
-                resolved_target_root TEXT NOT NULL
+                resolved_target_root TEXT NOT NULL,
+                last_mode TEXT NOT NULL DEFAULT '',
+                last_compare_method TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS archived_versions (
+                job_id TEXT NOT NULL,
+                target_root TEXT NOT NULL,
+                archive_rel_path TEXT NOT NULL,
+                original_rel_path TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                hash TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (job_id, target_root, archive_rel_path)
             );
 
             CREATE TABLE IF NOT EXISTS run_history (
@@ -148,42 +196,60 @@ impl StateDb {
                 source_modified_ms INTEGER,
                 target_size INTEGER,
                 target_modified_ms INTEGER,
+                source_hash TEXT,
+                target_hash TEXT,
                 detected_at_ms INTEGER NOT NULL,
                 UNIQUE (job_id, relative_path)
             );
             "#,
         )?;
-        // Idempotent additive column migrations for existing databases.
-        let _ = conn.execute("ALTER TABLE run_history ADD COLUMN parent_run_id TEXT", []);
-        let _ = conn.execute("ALTER TABLE run_manifest ADD COLUMN archive_size INTEGER", []);
-        let _ = conn.execute("ALTER TABLE run_manifest ADD COLUMN archive_hash TEXT", []);
-        let _ = conn.execute("ALTER TABLE run_manifest ADD COLUMN new_hash TEXT", []);
-        let _ = conn.execute(
-            "ALTER TABLE run_manifest ADD COLUMN undone INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE run_manifest ADD COLUMN source_root TEXT NOT NULL DEFAULT ''",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE run_manifest ADD COLUMN target_root TEXT NOT NULL DEFAULT ''",
-            [],
-        );
-        let _ = conn.execute("ALTER TABLE run_manifest ADD COLUMN source_marker_id TEXT", []);
-        let _ = conn.execute("ALTER TABLE run_manifest ADD COLUMN target_marker_id TEXT", []);
-        let _ = conn.execute(
-            "ALTER TABLE run_manifest ADD COLUMN prior_baseline_size INTEGER",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE run_manifest ADD COLUMN prior_baseline_modified_ms INTEGER",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE run_manifest ADD COLUMN prior_baseline_hash TEXT",
-            [],
-        );
+        // P1-06: Checked additive column migrations for existing databases (errors propagate).
+        ensure_column(&conn, "run_history", "parent_run_id", "TEXT")?;
+        ensure_column(&conn, "run_manifest", "archive_size", "INTEGER")?;
+        ensure_column(&conn, "run_manifest", "archive_hash", "TEXT")?;
+        ensure_column(&conn, "run_manifest", "new_hash", "TEXT")?;
+        ensure_column(
+            &conn,
+            "run_manifest",
+            "undone",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
+        ensure_column(
+            &conn,
+            "run_manifest",
+            "source_root",
+            "TEXT NOT NULL DEFAULT ''",
+        )?;
+        ensure_column(
+            &conn,
+            "run_manifest",
+            "target_root",
+            "TEXT NOT NULL DEFAULT ''",
+        )?;
+        ensure_column(&conn, "run_manifest", "source_marker_id", "TEXT")?;
+        ensure_column(&conn, "run_manifest", "target_marker_id", "TEXT")?;
+        ensure_column(&conn, "run_manifest", "prior_baseline_size", "INTEGER")?;
+        ensure_column(
+            &conn,
+            "run_manifest",
+            "prior_baseline_modified_ms",
+            "INTEGER",
+        )?;
+        ensure_column(&conn, "run_manifest", "prior_baseline_hash", "TEXT")?;
+        ensure_column(&conn, "conflicts", "source_hash", "TEXT")?;
+        ensure_column(&conn, "conflicts", "target_hash", "TEXT")?;
+        ensure_column(
+            &conn,
+            "job_endpoint_state",
+            "last_mode",
+            "TEXT NOT NULL DEFAULT ''",
+        )?;
+        ensure_column(
+            &conn,
+            "job_endpoint_state",
+            "last_compare_method",
+            "TEXT NOT NULL DEFAULT ''",
+        )?;
         Ok(())
     }
 
@@ -259,8 +325,9 @@ impl StateDb {
         conn.execute(
             "INSERT INTO conflicts (
                 id, job_id, job_name, relative_path, kind,
-                source_size, source_modified_ms, target_size, target_modified_ms, detected_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                source_size, source_modified_ms, target_size, target_modified_ms,
+                source_hash, target_hash, detected_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(job_id, relative_path) DO UPDATE SET
                job_name = excluded.job_name,
                kind = excluded.kind,
@@ -268,6 +335,8 @@ impl StateDb {
                source_modified_ms = excluded.source_modified_ms,
                target_size = excluded.target_size,
                target_modified_ms = excluded.target_modified_ms,
+               source_hash = excluded.source_hash,
+               target_hash = excluded.target_hash,
                detected_at_ms = excluded.detected_at_ms",
             params![
                 conflict.id,
@@ -279,6 +348,8 @@ impl StateDb {
                 conflict.source_modified_ms,
                 conflict.target_size.map(|v| v as i64),
                 conflict.target_modified_ms,
+                conflict.source_hash,
+                conflict.target_hash,
                 conflict.detected_at_ms,
             ],
         )?;
@@ -291,7 +362,8 @@ impl StateDb {
         if let Some(jid) = job_id {
             let mut stmt = conn.prepare(
                 "SELECT id, job_id, job_name, relative_path, kind,
-                        source_size, source_modified_ms, target_size, target_modified_ms, detected_at_ms
+                        source_size, source_modified_ms, target_size, target_modified_ms,
+                        source_hash, target_hash, detected_at_ms
                  FROM conflicts WHERE job_id = ?1 ORDER BY detected_at_ms DESC",
             )?;
             let rows = stmt.query_map([jid], map_conflict_row)?;
@@ -301,7 +373,8 @@ impl StateDb {
         } else {
             let mut stmt = conn.prepare(
                 "SELECT id, job_id, job_name, relative_path, kind,
-                        source_size, source_modified_ms, target_size, target_modified_ms, detected_at_ms
+                        source_size, source_modified_ms, target_size, target_modified_ms,
+                        source_hash, target_hash, detected_at_ms
                  FROM conflicts ORDER BY detected_at_ms DESC",
             )?;
             let rows = stmt.query_map([], map_conflict_row)?;
@@ -316,7 +389,8 @@ impl StateDb {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, job_id, job_name, relative_path, kind,
-                    source_size, source_modified_ms, target_size, target_modified_ms, detected_at_ms
+                    source_size, source_modified_ms, target_size, target_modified_ms,
+                    source_hash, target_hash, detected_at_ms
              FROM conflicts WHERE id = ?1",
         )?;
         stmt.query_row([conflict_id], map_conflict_row)
@@ -496,6 +570,150 @@ impl StateDb {
         Ok(())
     }
 
+    pub fn get_job_binding_state(&self, job_id: &str) -> Result<Option<JobBindingState>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT resolved_source_root, resolved_target_root, last_mode, last_compare_method
+             FROM job_endpoint_state WHERE job_id = ?1",
+        )?;
+        stmt.query_row([job_id], |row| {
+            Ok(JobBindingState {
+                resolved_source_root: row.get(0)?,
+                resolved_target_root: row.get(1)?,
+                last_mode: row.get(2)?,
+                last_compare_method: row.get(3)?,
+            })
+        })
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    pub fn set_job_binding_state(
+        &self,
+        job_id: &str,
+        state: &JobBindingState,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO job_endpoint_state
+                (job_id, resolved_source_root, resolved_target_root, last_mode, last_compare_method)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(job_id) DO UPDATE SET
+               resolved_source_root = excluded.resolved_source_root,
+               resolved_target_root = excluded.resolved_target_root,
+               last_mode = excluded.last_mode,
+               last_compare_method = excluded.last_compare_method",
+            params![
+                job_id,
+                state.resolved_source_root,
+                state.resolved_target_root,
+                state.last_mode,
+                state.last_compare_method,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_archived_version(&self, rec: &ArchivedVersionRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO archived_versions
+                (job_id, target_root, archive_rel_path, original_rel_path, size, hash, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(job_id, target_root, archive_rel_path) DO UPDATE SET
+               original_rel_path = excluded.original_rel_path,
+               size = excluded.size,
+               hash = excluded.hash,
+               created_at_ms = excluded.created_at_ms",
+            params![
+                rec.job_id,
+                rec.target_root,
+                rec.archive_rel_path,
+                rec.original_rel_path,
+                rec.size as i64,
+                rec.hash,
+                rec.created_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_archived_version(
+        &self,
+        job_id: &str,
+        target_root: &str,
+        archive_rel_path: &str,
+    ) -> Result<Option<ArchivedVersionRecord>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT job_id, target_root, archive_rel_path, original_rel_path, size, hash, created_at_ms
+             FROM archived_versions
+             WHERE job_id = ?1 AND target_root = ?2 AND archive_rel_path = ?3",
+        )?;
+        stmt.query_row(params![job_id, target_root, archive_rel_path], |row| {
+            Ok(ArchivedVersionRecord {
+                job_id: row.get(0)?,
+                target_root: row.get(1)?,
+                archive_rel_path: row.get(2)?,
+                original_rel_path: row.get(3)?,
+                size: row.get::<_, i64>(4)? as u64,
+                hash: row.get(5)?,
+                created_at_ms: row.get(6)?,
+            })
+        })
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// Atomically marks a manifest entry undone and rolls its SQLite baseline back in one transaction (P1-06).
+    pub fn complete_manifest_undo_entry(
+        &self,
+        entry_id: i64,
+        job_id: &str,
+        rel_path: &str,
+        delete_extra_baseline_path: Option<&str>,
+        prior_baseline: Option<&BaselineEntry>,
+    ) -> Result<(), DbError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE run_manifest SET undone = 1 WHERE id = ?1",
+            params![entry_id],
+        )?;
+        if let Some(extra_path) = delete_extra_baseline_path {
+            tx.execute(
+                "DELETE FROM baseline_entries WHERE job_id = ?1 AND relative_path = ?2",
+                params![job_id, extra_path],
+            )?;
+        }
+        if let Some(bl) = prior_baseline {
+            tx.execute(
+                "INSERT INTO baseline_entries (job_id, relative_path, size, modified_ms, hash, synced_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(job_id, relative_path) DO UPDATE SET
+                   size = excluded.size,
+                   modified_ms = excluded.modified_ms,
+                   hash = excluded.hash,
+                   synced_at_ms = excluded.synced_at_ms",
+                params![
+                    job_id,
+                    rel_path,
+                    bl.size as i64,
+                    bl.modified_ms,
+                    bl.hash,
+                    bl.synced_at_ms,
+                ],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM baseline_entries WHERE job_id = ?1 AND relative_path = ?2",
+                params![job_id, rel_path],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn insert_run_manifest_entry(&self, entry: &RunManifestEntry) -> Result<(), DbError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -633,7 +851,9 @@ fn map_conflict_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConflictRecord>
         source_modified_ms: row.get(6)?,
         target_size: row.get::<_, Option<i64>>(7)?.map(|v| v as u64),
         target_modified_ms: row.get(8)?,
-        detected_at_ms: row.get(9)?,
+        source_hash: row.get(9)?,
+        target_hash: row.get(10)?,
+        detected_at_ms: row.get(11)?,
     })
 }
 
@@ -752,6 +972,8 @@ mod tests {
             source_modified_ms: Some(1500),
             target_size: Some(50),
             target_modified_ms: Some(1800),
+            source_hash: None,
+            target_hash: None,
             detected_at_ms: 2000,
         })
         .unwrap();

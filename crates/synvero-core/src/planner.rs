@@ -901,6 +901,12 @@ fn detect_target_renames(
                 target_modified_ms: dst_entry.map(|d| d.modified_ms),
                 conflict_kind: None,
                 reason: format!("Renamed/moved from {old_path}"),
+                target_id: None,
+                action_id: crate::model::plan_item_action_id(
+                    "primary",
+                    ActionKind::RenameOnTarget,
+                    &copy_item.relative_path,
+                ),
             });
         }
     }
@@ -937,6 +943,8 @@ fn make_item(
         target_modified_ms: dst.map(|e| e.modified_ms),
         conflict_kind,
         reason: reason.into(),
+        target_id: None,
+        action_id: crate::model::plan_item_action_id("primary", action, rel_path),
     }
 }
 

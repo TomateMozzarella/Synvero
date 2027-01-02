@@ -21,6 +21,14 @@ pub struct LocalEndpoint {
     symlink_policy: SymlinkPolicy,
 }
 
+struct VersionLocation {
+    version_dir: PathBuf,
+    rel_dir: Option<String>,
+    stem: String,
+    ext: Option<String>,
+    folder: String,
+}
+
 impl LocalEndpoint {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let raw = root.into();
@@ -147,12 +155,11 @@ impl LocalEndpoint {
         Ok(Some(marker))
     }
 
-    fn archive_version_copy(
+    fn resolve_version_location(
         &self,
         relative_path: &str,
-        target_path: &Path,
         folder_name: &str,
-    ) -> Result<(PathBuf, String, Option<String>, String), StorageError> {
+    ) -> Result<VersionLocation, StorageError> {
         let normalized = normalize_relative_path(relative_path)?;
         let folder = folder_name.trim().trim_matches(['/', '\\']);
         let folder = if folder.is_empty() {
@@ -162,7 +169,7 @@ impl LocalEndpoint {
         };
 
         let (rel_dir, file_name) = match normalized.rsplit_once('/') {
-            Some((d, f)) => (Some(d), f),
+            Some((d, f)) => (Some(d.to_string()), f),
             None => (None, normalized.as_str()),
         };
 
@@ -172,22 +179,52 @@ impl LocalEndpoint {
             self.root.clone()
         };
         let mut version_dir = base_root.join(folder);
-        if let Some(d) = rel_dir {
+        if let Some(ref d) = rel_dir {
             for seg in d.split('/') {
                 version_dir.push(seg);
             }
         }
+        let (stem, ext) = split_stem_and_ext(file_name);
+        Ok(VersionLocation {
+            version_dir,
+            rel_dir,
+            stem: stem.to_string(),
+            ext: ext.map(str::to_string),
+            folder: folder.to_string(),
+        })
+    }
+
+    fn archive_version_copy(
+        &self,
+        relative_path: &str,
+        target_path: &Path,
+        folder_name: &str,
+    ) -> Result<(PathBuf, String, Option<String>, String), StorageError> {
+        let VersionLocation {
+            version_dir,
+            rel_dir,
+            stem,
+            ext,
+            folder,
+        } = self.resolve_version_location(relative_path, folder_name)?;
         fs::create_dir_all(&version_dir).map_err(|source| StorageError::Io {
             path: version_dir.display().to_string(),
             source,
         })?;
 
-        let (stem, ext) = split_stem_and_ext(file_name);
         let stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f");
-        let archived_name = match ext {
+        let mut archived_name = match ext.as_deref() {
             Some(e) => format!("{stem}.{stamp}.{e}"),
             None => format!("{stem}.{stamp}"),
         };
+        let mut suffix_idx = 1u32;
+        while version_dir.join(&archived_name).exists() {
+            archived_name = match ext.as_deref() {
+                Some(e) => format!("{stem}.{stamp}-{suffix_idx}.{e}"),
+                None => format!("{stem}.{stamp}-{suffix_idx}"),
+            };
+            suffix_idx += 1;
+        }
         let archived_path = version_dir.join(&archived_name);
 
         fs::copy(target_path, &archived_path).map_err(|source| StorageError::Io {
@@ -204,7 +241,7 @@ impl LocalEndpoint {
             None => format!("{folder}/{archived_name}"),
         };
 
-        Ok((version_dir, stem.to_string(), ext.map(str::to_string), archived_rel))
+        Ok((version_dir, stem, ext, archived_rel))
     }
 
     fn write_staged_internal(
@@ -213,8 +250,9 @@ impl LocalEndpoint {
         reader: &mut dyn Read,
         modified_ms: i64,
         expected_size: Option<u64>,
+        expected_hash: Option<&str>,
         allow_overwrite: bool,
-    ) -> Result<u64, StorageError> {
+    ) -> Result<(u64, String), StorageError> {
         let target_path = self.resolve_relative(relative_path)?;
         let parent = target_path.parent().unwrap_or(&self.root);
         // P1-02: Verify existing ancestor chain stays inside endpoint root before creating subdirs.
@@ -228,10 +266,28 @@ impl LocalEndpoint {
         let temp_name = format!("{TEMP_FILE_PREFIX}{}", Uuid::new_v4());
         let temp_path = parent.join(temp_name);
 
-        let copy_res = (|| -> io::Result<u64> {
+        struct HashingCopyReader<'a> {
+            inner: &'a mut dyn Read,
+            hasher: blake3::Hasher,
+        }
+        impl Read for HashingCopyReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                if n > 0 {
+                    self.hasher.update(&buf[..n]);
+                }
+                Ok(n)
+            }
+        }
+
+        let copy_res = (|| -> io::Result<(u64, String)> {
             let file = File::create(&temp_path)?;
             let mut writer = BufWriter::new(file);
-            let bytes = io::copy(reader, &mut writer)?;
+            let mut hashing = HashingCopyReader {
+                inner: reader,
+                hasher: blake3::Hasher::new(),
+            };
+            let bytes = io::copy(&mut hashing, &mut writer)?;
             writer.flush()?;
             let inner = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
             inner.sync_all()?;
@@ -243,6 +299,15 @@ impl LocalEndpoint {
                     )));
                 }
             }
+            // W02: Validate staged BLAKE3 content hash BEFORE replacing the live destination file.
+            let actual_hash = hashing.hasher.finalize().to_hex().to_string();
+            if let Some(exp_h) = expected_hash {
+                if actual_hash != exp_h {
+                    return Err(io::Error::other(format!(
+                        "Source file '{relative_path}' content hash changed during transfer (expected {exp_h}, staged {actual_hash}); aborting before publish"
+                    )));
+                }
+            }
             inner.set_modified(ms_to_system_time(modified_ms))?;
             drop(inner);
 
@@ -251,11 +316,11 @@ impl LocalEndpoint {
             } else {
                 publish_file_exclusive(&temp_path, &target_path)?;
             }
-            Ok(bytes)
+            Ok((bytes, actual_hash))
         })();
 
         match copy_res {
-            Ok(bytes) => Ok(bytes),
+            Ok(res) => Ok(res),
             Err(source) => {
                 let _ = fs::remove_file(&temp_path);
                 Err(StorageError::Io {
@@ -513,6 +578,36 @@ impl Endpoint for LocalEndpoint {
         Ok((Box::new(BufReader::new(file)), modified_ms))
     }
 
+    fn stat_file(&self, relative_path: &str) -> Result<Option<(u64, i64)>, StorageError> {
+        let full = self.resolve_relative(relative_path)?;
+        let meta_res = if self.symlink_policy == SymlinkPolicy::CopyLink {
+            fs::symlink_metadata(&full)
+        } else {
+            fs::metadata(&full)
+        };
+        match meta_res {
+            Ok(meta)
+                if meta.is_file()
+                    || (self.symlink_policy == SymlinkPolicy::CopyLink
+                        && meta.file_type().is_symlink()) =>
+            {
+                let ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                Ok(Some((meta.len(), ms)))
+            }
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(StorageError::Io {
+                path: full.display().to_string(),
+                source,
+            }),
+        }
+    }
+
     fn write_atomic(
         &self,
         relative_path: &str,
@@ -529,7 +624,27 @@ impl Endpoint for LocalEndpoint {
         modified_ms: i64,
         expected_size: Option<u64>,
     ) -> Result<u64, StorageError> {
-        self.write_staged_internal(relative_path, reader, modified_ms, expected_size, true)
+        self.write_staged_internal(relative_path, reader, modified_ms, expected_size, None, true)
+            .map(|(n, _)| n)
+    }
+
+    fn write_staged_verified(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
+        modified_ms: i64,
+        expected_size: Option<u64>,
+        expected_hash: Option<&str>,
+        allow_overwrite: bool,
+    ) -> Result<(u64, String), StorageError> {
+        self.write_staged_internal(
+            relative_path,
+            reader,
+            modified_ms,
+            expected_size,
+            expected_hash,
+            allow_overwrite,
+        )
     }
 
     fn write_new_exclusive(
@@ -539,7 +654,8 @@ impl Endpoint for LocalEndpoint {
         modified_ms: i64,
         expected_size: Option<u64>,
     ) -> Result<u64, StorageError> {
-        self.write_staged_internal(relative_path, reader, modified_ms, expected_size, false)
+        self.write_staged_internal(relative_path, reader, modified_ms, expected_size, None, false)
+            .map(|(n, _)| n)
     }
 
     fn archive_before_overwrite(
@@ -552,6 +668,16 @@ impl Endpoint for LocalEndpoint {
     }
 
     fn archive_before_overwrite_returning_path(
+        &self,
+        relative_path: &str,
+        policy: &DeletionPolicy,
+    ) -> Result<Option<String>, StorageError> {
+        let archived = self.archive_without_pruning(relative_path, policy)?;
+        self.prune_archived_versions(relative_path, policy)?;
+        Ok(archived)
+    }
+
+    fn archive_without_pruning(
         &self,
         relative_path: &str,
         policy: &DeletionPolicy,
@@ -571,26 +697,50 @@ impl Endpoint for LocalEndpoint {
                 })?;
                 Ok(None)
             }
+            DeletionPolicy::Versioning { folder_name, .. }
+            | DeletionPolicy::StaggeredVersioning { folder_name, .. } => {
+                let (_version_dir, _stem, _ext, archived_rel) =
+                    self.archive_version_copy(relative_path, &target_path, folder_name)?;
+                Ok(Some(archived_rel))
+            }
+        }
+    }
+
+    fn prune_archived_versions(
+        &self,
+        relative_path: &str,
+        policy: &DeletionPolicy,
+    ) -> Result<(), StorageError> {
+        match policy {
             DeletionPolicy::Versioning {
                 folder_name,
                 max_versions,
                 max_age_days,
             } => {
-                let (version_dir, stem, ext, archived_rel) =
-                    self.archive_version_copy(relative_path, &target_path, folder_name)?;
-                prune_versions(&version_dir, &stem, ext.as_deref(), *max_versions, *max_age_days);
-                Ok(Some(archived_rel))
+                let loc = self.resolve_version_location(relative_path, folder_name)?;
+                prune_versions(
+                    &loc.version_dir,
+                    &loc.stem,
+                    loc.ext.as_deref(),
+                    *max_versions,
+                    *max_age_days,
+                );
             }
             DeletionPolicy::StaggeredVersioning {
                 folder_name,
                 max_age_days,
             } => {
-                let (version_dir, stem, ext, archived_rel) =
-                    self.archive_version_copy(relative_path, &target_path, folder_name)?;
-                prune_staggered_versions(&version_dir, &stem, ext.as_deref(), *max_age_days);
-                Ok(Some(archived_rel))
+                let loc = self.resolve_version_location(relative_path, folder_name)?;
+                prune_staggered_versions(
+                    &loc.version_dir,
+                    &loc.stem,
+                    loc.ext.as_deref(),
+                    *max_age_days,
+                );
             }
+            DeletionPolicy::Permanent | DeletionPolicy::RecycleBin => {}
         }
+        Ok(())
     }
 
     fn delete_file(&self, relative_path: &str) -> Result<(), StorageError> {
@@ -680,39 +830,23 @@ impl Endpoint for LocalEndpoint {
         if fs::symlink_metadata(&target_path).is_ok() {
             let _ = fs::remove_file(&target_path).or_else(|_| fs::remove_dir(&target_path));
         }
+        create_os_symlink(link_target, &target_path, &self.root)
+    }
 
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(link_target, &target_path).map_err(|source| {
-                StorageError::Io {
-                    path: target_path.display().to_string(),
-                    source,
-                }
-            })?;
-        }
-
-        #[cfg(windows)]
-        {
-            let resolved_target = if Path::new(link_target).is_absolute() {
-                PathBuf::from(link_target)
-            } else {
-                target_path
-                    .parent()
-                    .unwrap_or(&self.root)
-                    .join(link_target)
-            };
-            let res = if resolved_target.is_dir() {
-                std::os::windows::fs::symlink_dir(link_target, &target_path)
-            } else {
-                std::os::windows::fs::symlink_file(link_target, &target_path)
-            };
-            res.map_err(|source| StorageError::Io {
-                path: target_path.display().to_string(),
+    fn write_symlink_exclusive(
+        &self,
+        relative_path: &str,
+        link_target: &str,
+    ) -> Result<(), StorageError> {
+        let target_path = self.resolve_relative(relative_path)?;
+        if let Some(parent) = target_path.parent() {
+            fs::create_dir_all(parent).map_err(|source| StorageError::Io {
+                path: parent.display().to_string(),
                 source,
             })?;
         }
-
-        Ok(())
+        // Atomically fails with AlreadyExists if any file, dir, or symlink already exists.
+        create_os_symlink(link_target, &target_path, &self.root)
     }
 
     fn read_permissions(&self, relative_path: &str) -> Result<Option<u32>, StorageError> {
@@ -767,6 +901,37 @@ impl Endpoint for LocalEndpoint {
         }
         Ok(())
     }
+}
+
+fn create_os_symlink(link_target: &str, target_path: &Path, root: &Path) -> Result<(), StorageError> {
+    #[cfg(unix)]
+    {
+        let _ = root;
+        std::os::unix::fs::symlink(link_target, target_path).map_err(|source| StorageError::Io {
+            path: target_path.display().to_string(),
+            source,
+        })?;
+    }
+
+    #[cfg(windows)]
+    {
+        let resolved_target = if Path::new(link_target).is_absolute() {
+            PathBuf::from(link_target)
+        } else {
+            target_path.parent().unwrap_or(root).join(link_target)
+        };
+        let res = if resolved_target.is_dir() {
+            std::os::windows::fs::symlink_dir(link_target, target_path)
+        } else {
+            std::os::windows::fs::symlink_file(link_target, target_path)
+        };
+        res.map_err(|source| StorageError::Io {
+            path: target_path.display().to_string(),
+            source,
+        })?;
+    }
+
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -829,12 +994,9 @@ fn split_stem_and_ext(file_name: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn is_valid_version_stamp(stamp: &str) -> bool {
+fn parse_version_stamp_key(stamp: &str) -> Option<(&str, u32)> {
     // Expected format: YYYYMMDD-HHMMSS-mmm (19 chars) with optional `-N` collision suffix.
-    let base = match stamp.get(..19) {
-        Some(prefix) => prefix,
-        None => return false,
-    };
+    let base = stamp.get(..19)?;
     let bytes = base.as_bytes();
     let valid_base = bytes[0..8].iter().all(u8::is_ascii_digit)
         && bytes[8] == b'-'
@@ -842,31 +1004,41 @@ fn is_valid_version_stamp(stamp: &str) -> bool {
         && bytes[15] == b'-'
         && bytes[16..19].iter().all(u8::is_ascii_digit);
     if !valid_base {
-        return false;
+        return None;
     }
     let rest = &stamp[19..];
-    rest.is_empty()
-        || rest
-            .strip_prefix('-')
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    if rest.is_empty() {
+        return Some((base, 0));
+    }
+    let digits = rest.strip_prefix('-')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let suffix = digits.parse::<u32>().ok()?;
+    Some((base, suffix))
 }
 
-fn is_version_of(candidate: &str, stem: &str, ext: Option<&str>) -> bool {
-    let Some(after_stem) = candidate.strip_prefix(stem) else {
-        return false;
-    };
-    let Some(after_dot) = after_stem.strip_prefix('.') else {
-        return false;
-    };
+fn extract_version_sort_key<'a>(
+    candidate: &'a str,
+    stem: &str,
+    ext: Option<&str>,
+) -> Option<(&'a str, u32)> {
+    let after_stem = candidate.strip_prefix(stem)?;
+    let after_dot = after_stem.strip_prefix('.')?;
     match ext {
         Some(e) => {
             let suffix = format!(".{e}");
             after_dot
                 .strip_suffix(&suffix)
-                .is_some_and(is_valid_version_stamp)
+                .and_then(parse_version_stamp_key)
         }
-        None => is_valid_version_stamp(after_dot),
+        None => parse_version_stamp_key(after_dot),
     }
+}
+
+#[cfg(test)]
+fn is_version_of(candidate: &str, stem: &str, ext: Option<&str>) -> bool {
+    extract_version_sort_key(candidate, stem, ext).is_some()
 }
 
 fn prune_versions(
@@ -880,20 +1052,21 @@ fn prune_versions(
         return;
     };
 
-    let mut matching: Vec<(PathBuf, String, Option<SystemTime>)> = Vec::new();
+    let mut matching: Vec<(PathBuf, (String, u32), Option<SystemTime>)> = Vec::new();
     for entry in read_dir.flatten() {
         let path = entry.path();
         if !path.is_file() {
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
-        if is_version_of(&name, stem, ext) {
+        if let Some((base, suffix)) = extract_version_sort_key(&name, stem, ext) {
             let mtime = entry.metadata().ok().and_then(|m| m.modified().ok());
-            matching.push((path, name, mtime));
+            matching.push((path, (base.to_string(), suffix), mtime));
         }
     }
 
-    // Sort newest first by filename (timestamp format YYYYMMDD-HHMMSS-mmm sorts lexicographically).
+    // Sort newest first using parsed (YYYYMMDD-HHMMSS-mmm, numeric collision suffix) so
+    // same-millisecond snapshots (`STAMP`, `STAMP-1`, ..., `STAMP-10`) order accurately.
     matching.sort_by(|a, b| b.1.cmp(&a.1));
 
     let cutoff = if max_age_days > 0 {
@@ -931,14 +1104,14 @@ fn prune_staggered_versions(version_dir: &Path, stem: &str, ext: Option<&str>, m
         None
     };
 
-    let mut matching: Vec<(PathBuf, String, u64)> = Vec::new();
+    let mut matching: Vec<(PathBuf, (String, u32), u64)> = Vec::new();
     for entry in read_dir.flatten() {
         let path = entry.path();
         if !path.is_file() {
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
-        if is_version_of(&name, stem, ext) {
+        if let Some((base, suffix)) = extract_version_sort_key(&name, stem, ext) {
             let age_secs = entry
                 .metadata()
                 .ok()
@@ -946,7 +1119,7 @@ fn prune_staggered_versions(version_dir: &Path, stem: &str, ext: Option<&str>, m
                 .and_then(|ts| now.duration_since(ts).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            matching.push((path, name, age_secs));
+            matching.push((path, (base.to_string(), suffix), age_secs));
         }
     }
 

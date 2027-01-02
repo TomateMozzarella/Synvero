@@ -190,21 +190,44 @@ impl SynveroService {
             Self::probe_endpoint_ready(source_ep.as_ref(), &job.source, "source")?;
             Self::probe_endpoint_ready(target_ep.as_ref(), &job.target, "target")?;
 
-            // P1-07: Verify the live files still match the conflict snapshot (size + mtime) before overwriting.
+            // P1-07 & W05: Verify the live files still match the conflict snapshot (size, mtime,
+            // AND BLAKE3 content hash) before overwriting or deleting anything.
             let rel = &conflict.relative_path;
             let live_src = source_ep.stat_file(rel)?;
             let live_dst = target_ep.stat_file(rel)?;
             let tol_ms = i64::from(job.timestamp_tolerance_secs).max(2) * 1000;
             let src_changed = match (conflict.source_size, conflict.source_modified_ms, live_src) {
                 (Some(rec_sz), Some(rec_ms), Some((live_sz, live_ms))) => {
-                    live_sz != rec_sz || (live_ms - rec_ms).abs() > tol_ms
+                    if live_sz != rec_sz || (live_ms - rec_ms).abs() > tol_ms {
+                        true
+                    } else {
+                        match conflict.source_hash.as_deref() {
+                            Some(rec_hash) => {
+                                crate::executor::compute_endpoint_blake3(source_ep.as_ref(), rel)
+                                    .as_deref()
+                                    != Some(rec_hash)
+                            }
+                            None => true,
+                        }
+                    }
                 }
                 (None, None, None) => false,
                 _ => true,
             };
             let dst_changed = match (conflict.target_size, conflict.target_modified_ms, live_dst) {
                 (Some(rec_sz), Some(rec_ms), Some((live_sz, live_ms))) => {
-                    live_sz != rec_sz || (live_ms - rec_ms).abs() > tol_ms
+                    if live_sz != rec_sz || (live_ms - rec_ms).abs() > tol_ms {
+                        true
+                    } else {
+                        match conflict.target_hash.as_deref() {
+                            Some(rec_hash) => {
+                                crate::executor::compute_endpoint_blake3(target_ep.as_ref(), rel)
+                                    .as_deref()
+                                    != Some(rec_hash)
+                            }
+                            None => true,
+                        }
+                    }
                 }
                 (None, None, None) => false,
                 _ => true,
@@ -216,17 +239,73 @@ impl SynveroService {
             }
 
             let now_ms = chrono::Utc::now().timestamp_millis();
+            let resolved_src_root = synvero_storage::resolve_endpoint_identity(&job.source.path);
+            let resolved_dst_root = synvero_storage::resolve_endpoint_identity(&job.target.path);
+
+            let record_conflict_archive = |ep: &dyn synvero_storage::Endpoint,
+                                           root: &str,
+                                           arch_rel: &str|
+             -> Result<(), EngineError> {
+                let Some((size, _)) = ep.stat_file(arch_rel)? else {
+                    return Err(EngineError::PlanChanged(format!(
+                        "Archived copy '{arch_rel}' could not be verified after creation."
+                    )));
+                };
+                let Some(hash) = crate::executor::compute_endpoint_blake3(ep, arch_rel) else {
+                    return Err(EngineError::PlanChanged(format!(
+                        "Failed to compute BLAKE3 checksum for archived copy '{arch_rel}'."
+                    )));
+                };
+                self.db
+                    .record_archived_version(&synvero_state::ArchivedVersionRecord {
+                        job_id: job.id.clone(),
+                        target_root: root.to_string(),
+                        archive_rel_path: arch_rel.to_string(),
+                        original_rel_path: rel.clone(),
+                        size,
+                        hash,
+                        created_at_ms: now_ms,
+                    })?;
+                Ok(())
+            };
 
             match resolution {
                 synvero_core::ConflictResolution::KeepSource => {
                     if live_src.is_some() {
-                        target_ep.archive_before_overwrite(rel, &job.deletion_policy)?;
-                        let (bytes, modified_ms, hash) = crate::executor::copy_between(
-                            source_ep.as_ref(),
-                            target_ep.as_ref(),
-                            rel,
-                            None,
-                        )?;
+                        let archived_rel = if live_dst.is_some() {
+                            let arch = target_ep
+                                .archive_without_pruning(rel, &job.deletion_policy)?;
+                            if let Some(ref arch_rel) = arch {
+                                record_conflict_archive(
+                                    target_ep.as_ref(),
+                                    &resolved_dst_root,
+                                    arch_rel,
+                                )?;
+                            }
+                            arch
+                        } else {
+                            None
+                        };
+                        let (bytes, modified_ms, hash) =
+                            match crate::executor::copy_between_to_path_verified(
+                                source_ep.as_ref(),
+                                target_ep.as_ref(),
+                                rel,
+                                rel,
+                                conflict.source_size,
+                                conflict.source_hash.as_deref(),
+                                live_dst.is_none(),
+                                None,
+                                None,
+                            ) {
+                                Ok(res) => res,
+                                Err(err) => {
+                                    if let Some(ref arch_rel) = archived_rel {
+                                        let _ = target_ep.delete_file(arch_rel);
+                                    }
+                                    return Err(err.into());
+                                }
+                            };
                         self.db.upsert_baseline_entry(
                             &job.id,
                             &synvero_core::BaselineEntry {
@@ -237,6 +316,9 @@ impl SynveroService {
                                 synced_at_ms: now_ms,
                             },
                         )?;
+                        if archived_rel.is_some() {
+                            let _ = target_ep.prune_archived_versions(rel, &job.deletion_policy);
+                        }
                     } else {
                         target_ep.delete_with_policy(rel, &job.deletion_policy)?;
                         self.db.delete_baseline_entry(&job.id, rel)?;
@@ -244,13 +326,40 @@ impl SynveroService {
                 }
                 synvero_core::ConflictResolution::KeepTarget => {
                     if live_dst.is_some() {
-                        source_ep.archive_before_overwrite(rel, &job.deletion_policy)?;
-                        let (bytes, modified_ms, hash) = crate::executor::copy_between(
-                            target_ep.as_ref(),
-                            source_ep.as_ref(),
-                            rel,
-                            None,
-                        )?;
+                        let archived_rel = if live_src.is_some() {
+                            let arch = source_ep
+                                .archive_without_pruning(rel, &job.deletion_policy)?;
+                            if let Some(ref arch_rel) = arch {
+                                record_conflict_archive(
+                                    source_ep.as_ref(),
+                                    &resolved_src_root,
+                                    arch_rel,
+                                )?;
+                            }
+                            arch
+                        } else {
+                            None
+                        };
+                        let (bytes, modified_ms, hash) =
+                            match crate::executor::copy_between_to_path_verified(
+                                target_ep.as_ref(),
+                                source_ep.as_ref(),
+                                rel,
+                                rel,
+                                conflict.target_size,
+                                conflict.target_hash.as_deref(),
+                                live_src.is_none(),
+                                None,
+                                None,
+                            ) {
+                                Ok(res) => res,
+                                Err(err) => {
+                                    if let Some(ref arch_rel) = archived_rel {
+                                        let _ = source_ep.delete_file(arch_rel);
+                                    }
+                                    return Err(err.into());
+                                }
+                            };
                         self.db.upsert_baseline_entry(
                             &job.id,
                             &synvero_core::BaselineEntry {
@@ -261,6 +370,9 @@ impl SynveroService {
                                 synced_at_ms: now_ms,
                             },
                         )?;
+                        if archived_rel.is_some() {
+                            let _ = source_ep.prune_archived_versions(rel, &job.deletion_policy);
+                        }
                     } else {
                         source_ep.delete_with_policy(rel, &job.deletion_policy)?;
                         self.db.delete_baseline_entry(&job.id, rel)?;
@@ -271,26 +383,40 @@ impl SynveroService {
                         (true, true) => {
                             let copy_path = crate::executor::conflict_copy_path(rel);
                             let (t_bytes, t_mtime, t_hash) =
-                                crate::executor::copy_between_to_path(
+                                crate::executor::copy_between_to_path_verified(
                                     target_ep.as_ref(),
                                     source_ep.as_ref(),
                                     rel,
                                     &copy_path,
+                                    conflict.target_size,
+                                    conflict.target_hash.as_deref(),
+                                    true,
+                                    None,
                                     None,
                                 )?;
-                            let _ = crate::executor::copy_between_to_path(
+                            let _ = crate::executor::copy_between_to_path_verified(
                                 target_ep.as_ref(),
                                 target_ep.as_ref(),
                                 rel,
                                 &copy_path,
+                                conflict.target_size,
+                                conflict.target_hash.as_deref(),
+                                true,
+                                None,
                                 None,
                             )?;
-                            let (s_bytes, s_mtime, s_hash) = crate::executor::copy_between(
-                                source_ep.as_ref(),
-                                target_ep.as_ref(),
-                                rel,
-                                None,
-                            )?;
+                            let (s_bytes, s_mtime, s_hash) =
+                                crate::executor::copy_between_to_path_verified(
+                                    source_ep.as_ref(),
+                                    target_ep.as_ref(),
+                                    rel,
+                                    rel,
+                                    conflict.source_size,
+                                    conflict.source_hash.as_deref(),
+                                    false,
+                                    None,
+                                    None,
+                                )?;
                             self.db.upsert_baseline_entry(
                                 &job.id,
                                 &synvero_core::BaselineEntry {
@@ -313,12 +439,18 @@ impl SynveroService {
                             )?;
                         }
                         (true, false) => {
-                            let (bytes, modified_ms, hash) = crate::executor::copy_between(
-                                source_ep.as_ref(),
-                                target_ep.as_ref(),
-                                rel,
-                                None,
-                            )?;
+                            let (bytes, modified_ms, hash) =
+                                crate::executor::copy_between_to_path_verified(
+                                    source_ep.as_ref(),
+                                    target_ep.as_ref(),
+                                    rel,
+                                    rel,
+                                    conflict.source_size,
+                                    conflict.source_hash.as_deref(),
+                                    true,
+                                    None,
+                                    None,
+                                )?;
                             self.db.upsert_baseline_entry(
                                 &job.id,
                                 &synvero_core::BaselineEntry {
@@ -331,12 +463,18 @@ impl SynveroService {
                             )?;
                         }
                         (false, true) => {
-                            let (bytes, modified_ms, hash) = crate::executor::copy_between(
-                                target_ep.as_ref(),
-                                source_ep.as_ref(),
-                                rel,
-                                None,
-                            )?;
+                            let (bytes, modified_ms, hash) =
+                                crate::executor::copy_between_to_path_verified(
+                                    target_ep.as_ref(),
+                                    source_ep.as_ref(),
+                                    rel,
+                                    rel,
+                                    conflict.target_size,
+                                    conflict.target_hash.as_deref(),
+                                    true,
+                                    None,
+                                    None,
+                                )?;
                             self.db.upsert_baseline_entry(
                                 &job.id,
                                 &synvero_core::BaselineEntry {
@@ -405,10 +543,15 @@ impl SynveroService {
         let reset_baseline = self.config_store.mutate(|cfg| {
             let mut reset = false;
             if let Some(existing) = cfg.jobs.iter_mut().find(|j| j.id == job.id) {
+                // W17 & W20: Reset baselines whenever endpoints, markers, sync mode, custom rules,
+                // or compare method change so AddOnly/one-way runs never license TwoWay deletions.
                 if existing.source.path != job.source.path
                     || existing.target.path != job.target.path
                     || existing.source.expected_marker_id != job.source.expected_marker_id
                     || existing.target.expected_marker_id != job.target.expected_marker_id
+                    || existing.mode != job.mode
+                    || existing.custom_rules != job.custom_rules
+                    || existing.compare_method != job.compare_method
                 {
                     reset = true;
                 }
@@ -604,6 +747,12 @@ impl SynveroService {
                     plan.safety.reasons.push(format!("[extra: {extra_path}] {reason}"));
                 }
                 for mut item in extra_plan.items {
+                    item.target_id = Some(extra_path.clone());
+                    item.action_id = synvero_core::plan_item_action_id(
+                        &extra_path,
+                        item.action,
+                        &item.relative_path,
+                    );
                     item.reason = format!("[extra: {extra_path}] {}", item.reason);
                     plan.items.push(item);
                 }
@@ -941,24 +1090,19 @@ impl SynveroService {
             let mut restored = 0u32;
             let mut undo_errors: Vec<String> = Vec::new();
 
-            let rollback_baseline = |rel_path: &str, entry: &synvero_state::RunManifestEntry| {
-                if let (Some(sz), Some(ms)) =
-                    (entry.prior_baseline_size, entry.prior_baseline_modified_ms)
-                {
-                    self.db.upsert_baseline_entry(
-                        &entry.job_id,
-                        &synvero_core::BaselineEntry {
+            let build_prior_baseline =
+                |rel_path: &str, entry: &synvero_state::RunManifestEntry| {
+                    match (entry.prior_baseline_size, entry.prior_baseline_modified_ms) {
+                        (Some(sz), Some(ms)) => Some(synvero_core::BaselineEntry {
                             relative_path: rel_path.to_string(),
                             size: sz,
                             modified_ms: ms,
                             hash: entry.prior_baseline_hash.clone(),
                             synced_at_ms: now_ms,
-                        },
-                    )
-                } else {
-                    self.db.delete_baseline_entry(&entry.job_id, rel_path)
-                }
-            };
+                        }),
+                        _ => None,
+                    }
+                };
 
             for entry in &pending {
                 let ep: &dyn synvero_storage::Endpoint = if entry.side == "source" {
@@ -1047,11 +1191,19 @@ impl SynveroService {
                     "copy_to_target" | "copy_to_source" => {
                         match ep.delete_file(&entry.relative_path) {
                             Ok(()) => {
-                                // R01: Roll baseline back so next TwoWay run never deletes the original!
-                                // N13: Mark entry undone immediately so partial Undo retries never repeat it.
-                                let _ = self.db.mark_manifest_entry_undone(entry.id);
-                                if let Err(e) = rollback_baseline(&entry.relative_path, entry) {
-                                    undo_errors.push(format!("{}: baseline rollback failed: {e}", entry.relative_path));
+                                // R01, N13 & P1-06: Atomically mark entry undone and roll baseline back.
+                                let prior_bl = build_prior_baseline(&entry.relative_path, entry);
+                                if let Err(e) = self.db.complete_manifest_undo_entry(
+                                    entry.id,
+                                    &entry.job_id,
+                                    &entry.relative_path,
+                                    None,
+                                    prior_bl.as_ref(),
+                                ) {
+                                    undo_errors.push(format!(
+                                        "{}: undo transaction failed: {e}",
+                                        entry.relative_path
+                                    ));
                                 } else {
                                     restored += 1;
                                 }
@@ -1068,96 +1220,129 @@ impl SynveroService {
                                         entry.relative_path, orig
                                     ));
                                 }
-                                Ok(None) => match ep.rename_file_exclusive(&entry.relative_path, orig) {
-                                    Ok(()) => {
-                                        let _ = self.db.mark_manifest_entry_undone(entry.id);
-                                        let _ = self
-                                            .db
-                                            .delete_baseline_entry(&entry.job_id, &entry.relative_path);
-                                        if let Err(e) = rollback_baseline(orig, entry) {
-                                            undo_errors.push(format!("{orig}: baseline rollback failed: {e}"));
-                                        } else {
-                                            restored += 1;
+                                Ok(None) => {
+                                    match ep.rename_file_exclusive(&entry.relative_path, orig) {
+                                        Ok(()) => {
+                                            let prior_bl = build_prior_baseline(orig, entry);
+                                            if let Err(e) = self.db.complete_manifest_undo_entry(
+                                                entry.id,
+                                                &entry.job_id,
+                                                orig,
+                                                Some(&entry.relative_path),
+                                                prior_bl.as_ref(),
+                                            ) {
+                                                undo_errors.push(format!(
+                                                    "{orig}: undo transaction failed: {e}"
+                                                ));
+                                            } else {
+                                                restored += 1;
+                                            }
+                                        }
+                                        Err(e) => {
+                                            undo_errors
+                                                .push(format!("{}: {e}", entry.relative_path))
                                         }
                                     }
-                                    Err(e) => {
-                                        undo_errors.push(format!("{}: {e}", entry.relative_path))
-                                    }
-                                },
+                                }
                                 Err(e) => undo_errors.push(format!("{}: {e}", entry.relative_path)),
                             }
                         }
                     }
                     "update_target" | "update_source" | "delete_from_target"
                     | "delete_from_source" => {
-                        if let Some(archive_rel) = entry.archive_path.as_deref() {
-                            // V10: Verify archived backup copy integrity (size + BLAKE3 hash)
-                            // BEFORE overwriting the intact live file.
-                            if let Some(exp_arch_sz) = entry.archive_size {
-                                match ep.stat_file(archive_rel) {
-                                    Ok(Some((live_arch_sz, _))) if live_arch_sz == exp_arch_sz => {}
-                                    Ok(Some((live_arch_sz, _))) => {
-                                        undo_errors.push(format!(
-                                            "{}: archived backup '{}' size mismatch (expected {}, got {}); refusing to overwrite live file",
-                                            entry.relative_path, archive_rel, exp_arch_sz, live_arch_sz
-                                        ));
-                                        continue;
-                                    }
-                                    Ok(None) => {
-                                        undo_errors.push(format!(
-                                            "{}: archived backup '{}' is missing; refusing to overwrite live file",
-                                            entry.relative_path, archive_rel
-                                        ));
-                                        continue;
-                                    }
-                                    Err(e) => {
-                                        undo_errors.push(format!("{}: archive check failed: {e}", entry.relative_path));
-                                        continue;
-                                    }
-                                }
+                        let (Some(archive_rel), Some(exp_arch_sz), Some(exp_arch_hash)) = (
+                            entry.archive_path.as_deref(),
+                            entry.archive_size,
+                            entry.archive_hash.as_deref(),
+                        ) else {
+                            // W16: Legacy pre-0.9.22 manifests without archive checksums cannot
+                            // prove archive integrity; refuse Undo instead of risking corruption.
+                            undo_errors.push(format!(
+                                "{}: archived backup is missing size/BLAKE3 checksum metadata; refusing unverified Undo",
+                                entry.relative_path
+                            ));
+                            continue;
+                        };
+                        // V10 & W07: Verify archived backup copy integrity (size + BLAKE3 hash)
+                        // both up front AND inside write_staged_verified BEFORE replacing live file.
+                        match ep.stat_file(archive_rel) {
+                            Ok(Some((live_arch_sz, _))) if live_arch_sz == exp_arch_sz => {}
+                            Ok(Some((live_arch_sz, _))) => {
+                                undo_errors.push(format!(
+                                    "{}: archived backup '{}' size mismatch (expected {}, got {}); refusing to overwrite live file",
+                                    entry.relative_path, archive_rel, exp_arch_sz, live_arch_sz
+                                ));
+                                continue;
                             }
-                            if let Some(exp_arch_hash) = entry.archive_hash.as_deref() {
-                                let live_arch_hash =
-                                    crate::executor::compute_endpoint_blake3(ep, archive_rel);
-                                if live_arch_hash.as_deref() != Some(exp_arch_hash) {
+                            Ok(None) => {
+                                undo_errors.push(format!(
+                                    "{}: archived backup '{}' is missing; refusing to overwrite live file",
+                                    entry.relative_path, archive_rel
+                                ));
+                                continue;
+                            }
+                            Err(e) => {
+                                undo_errors.push(format!(
+                                    "{}: archive check failed: {e}",
+                                    entry.relative_path
+                                ));
+                                continue;
+                            }
+                        }
+                        let live_arch_hash =
+                            crate::executor::compute_endpoint_blake3(ep, archive_rel);
+                        if live_arch_hash.as_deref() != Some(exp_arch_hash) {
+                            undo_errors.push(format!(
+                                "{}: archived backup '{}' failed BLAKE3 integrity check; refusing to overwrite live file",
+                                entry.relative_path, archive_rel
+                            ));
+                            continue;
+                        }
+                        match crate::executor::copy_between_to_path_verified(
+                            ep,
+                            ep,
+                            archive_rel,
+                            &entry.relative_path,
+                            Some(exp_arch_sz),
+                            Some(exp_arch_hash),
+                            false,
+                            None,
+                            None,
+                        ) {
+                            Ok(_) => {
+                                let prior_bl = build_prior_baseline(&entry.relative_path, entry);
+                                if let Err(e) = self.db.complete_manifest_undo_entry(
+                                    entry.id,
+                                    &entry.job_id,
+                                    &entry.relative_path,
+                                    None,
+                                    prior_bl.as_ref(),
+                                ) {
                                     undo_errors.push(format!(
-                                        "{}: archived backup '{}' failed BLAKE3 integrity check; refusing to overwrite live file",
-                                        entry.relative_path, archive_rel
+                                        "{}: undo transaction failed: {e}",
+                                        entry.relative_path
                                     ));
-                                    continue;
+                                } else {
+                                    restored += 1;
                                 }
                             }
-                            match crate::executor::copy_between_to_path(
-                                ep,
-                                ep,
-                                archive_rel,
-                                &entry.relative_path,
-                                None,
-                            ) {
-                                Ok(_) => {
-                                    let _ = self.db.mark_manifest_entry_undone(entry.id);
-                                    if let Err(e) = rollback_baseline(&entry.relative_path, entry) {
-                                        undo_errors.push(format!("{}: baseline rollback failed: {e}", entry.relative_path));
-                                    } else {
-                                        restored += 1;
-                                    }
-                                }
-                                Err(e) => undo_errors.push(format!("{}: {e}", entry.relative_path)),
-                            }
+                            Err(e) => undo_errors.push(format!("{}: {e}", entry.relative_path)),
                         }
                     }
                     _ => {}
                 }
             }
 
-            if undo_errors.is_empty() {
-                let _ = self.db.delete_run_manifest(&last_run.id);
-            } else if restored == 0 {
+            // W18: Never return Ok when any manifest item failed or was skipped — surface partial
+            // Undo results explicitly while keeping remaining undone=0 items recorded.
+            if !undo_errors.is_empty() {
                 return Err(EngineError::PlanChanged(format!(
-                    "Undo could not restore files: {}",
+                    "Undo completed partially ({restored} restored, {} skipped/failed): {}",
+                    undo_errors.len(),
                     undo_errors.join("; ")
                 )));
             }
+            self.db.delete_run_manifest(&last_run.id)?;
             Ok(restored)
         })
     }
@@ -1244,6 +1429,12 @@ impl SynveroService {
         job_id: &str,
     ) -> Result<Vec<synvero_core::ArchivedVersionEntry>, EngineError> {
         let job = self.find_job(job_id)?;
+        let target_ep = crate::open_endpoint_resolved(&job.target.path, job.symlink_policy)?;
+        if !target_ep.capabilities().supports_versioning {
+            return Err(EngineError::Storage(synvero_storage::StorageError::Unsupported(
+                "This target endpoint does not support archived versions.".into(),
+            )));
+        }
         let folder = match &job.deletion_policy {
             synvero_core::DeletionPolicy::Versioning { folder_name, .. }
             | synvero_core::DeletionPolicy::StaggeredVersioning { folder_name, .. } => {
@@ -1261,6 +1452,13 @@ impl SynveroService {
         archived_relative_path: &str,
         original_relative_path: &str,
     ) -> Result<(), EngineError> {
+        struct TempFileGuard(std::path::PathBuf);
+        impl Drop for TempFileGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
         let job = self.find_job(job_id)?;
         let raw_folder = match &job.deletion_policy {
             synvero_core::DeletionPolicy::Versioning { folder_name, .. }
@@ -1283,47 +1481,147 @@ impl SynveroService {
                 .map_err(synvero_storage::StorageError::InvalidPath)?;
         let full_archive_rel = format!("{folder}/{normalized_archived}");
 
-        // R07, N14 & V01: Use the exact same canonical endpoint locking, target identity marker probe,
-        // archive-before-overwrite protection, and atomic verified transfer pipeline as Sync & Undo.
+        // R07, N14, V01, W06 & W08: Use canonical endpoint locking, target identity marker probe,
+        // SQLite integrity verification streamed into a temp file (never full-file RAM buffering),
+        // non-pruning archive-before-overwrite, verified publish, and post-success retention pruning.
         let lock_paths = Self::collect_job_lock_paths(&job, false, false);
         self.with_endpoint_locks(&lock_paths, || {
             let target_ep = crate::open_endpoint_resolved(&job.target.path, job.symlink_policy)?;
             Self::probe_endpoint_ready(target_ep.as_ref(), &job.target, "target")?;
 
-            // V01: Read and verify the selected archived version BEFORE archiving/pruning the
-            // active target file so `max_versions = 1` (or `max_age_days`) can NEVER prune the
-            // very version being restored.
+            // W06: Refuse unrecorded or tampered archives before touching the live target file.
+            let resolved_target_root = synvero_storage::resolve_endpoint_identity(&job.target.path);
+            let expected_rec = self
+                .db
+                .get_archived_version(&job.id, &resolved_target_root, &full_archive_rel)?
+                .ok_or_else(|| {
+                    EngineError::PlanChanged(format!(
+                        "Archived version '{full_archive_rel}' has no recorded integrity checksum; refusing unverified restore."
+                    ))
+                })?;
+
             let (mut reader, archived_mtime) = target_ep.open_read(&full_archive_rel)?;
-            let mut archived_bytes = Vec::new();
-            std::io::Read::read_to_end(&mut reader, &mut archived_bytes).map_err(|source| {
+            let tmp_path = std::env::temp_dir().join(format!(
+                "synvero-restore-{}.tmp",
+                Uuid::new_v4()
+            ));
+            let _tmp_guard = TempFileGuard(tmp_path.clone());
+            let mut staged_file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)
+                .map_err(|source| synvero_storage::StorageError::Io {
+                    path: tmp_path.display().to_string(),
+                    source,
+                })?;
+
+            let mut hasher = blake3::Hasher::new();
+            let mut actual_size = 0u64;
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = std::io::Read::read(&mut reader, &mut buf).map_err(|source| {
+                    synvero_storage::StorageError::Io {
+                        path: full_archive_rel.clone(),
+                        source,
+                    }
+                })?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                std::io::Write::write_all(&mut staged_file, &buf[..n]).map_err(|source| {
+                    synvero_storage::StorageError::Io {
+                        path: tmp_path.display().to_string(),
+                        source,
+                    }
+                })?;
+                actual_size = actual_size.saturating_add(n as u64);
+            }
+            drop(reader);
+
+            let actual_hash = hasher.finalize().to_hex().to_string();
+            if actual_size != expected_rec.size || actual_hash != expected_rec.hash {
+                return Err(EngineError::PlanChanged(format!(
+                    "Archived version '{full_archive_rel}' failed integrity check (expected {} bytes / {}, got {} bytes / {}); refusing restore.",
+                    expected_rec.size, expected_rec.hash, actual_size, actual_hash
+                )));
+            }
+            std::io::Write::flush(&mut staged_file).map_err(|source| {
                 synvero_storage::StorageError::Io {
-                    path: full_archive_rel.clone(),
+                    path: tmp_path.display().to_string(),
                     source,
                 }
             })?;
-            drop(reader);
+            std::io::Seek::seek(&mut staged_file, std::io::SeekFrom::Start(0)).map_err(
+                |source| synvero_storage::StorageError::Io {
+                    path: tmp_path.display().to_string(),
+                    source,
+                },
+            )?;
 
-            // N14 & V01: Preserve any existing file at `original_relative_path` in the version
-            // archive WITHOUT pruning (`max_versions = 0, max_age_days = 0`) so both the current
-            // content and the selected archived copy remain intact if the swap fails.
-            if target_ep.stat_file(&normalized_original)?.is_some() {
+            // N14 & V01: Preserve any existing active file WITHOUT pruning so both current content
+            // and the selected archived copy remain intact if publishing fails.
+            let newly_archived = if target_ep.stat_file(&normalized_original)?.is_some() {
                 let non_pruning_policy = synvero_core::DeletionPolicy::Versioning {
                     folder_name: folder.to_string(),
                     max_versions: 0,
                     max_age_days: 0,
                 };
-                target_ep
-                    .archive_before_overwrite(&normalized_original, &non_pruning_policy)?;
+                let arch = target_ep
+                    .archive_without_pruning(&normalized_original, &non_pruning_policy)?;
+                if let Some(ref arch_rel) = arch {
+                    let Some((size, _)) = target_ep.stat_file(arch_rel)? else {
+                        let _ = target_ep.delete_file(arch_rel);
+                        return Err(EngineError::PlanChanged(format!(
+                            "Failed to verify newly archived active file '{arch_rel}'."
+                        )));
+                    };
+                    let Some(hash) =
+                        crate::executor::compute_endpoint_blake3(target_ep.as_ref(), arch_rel)
+                    else {
+                        let _ = target_ep.delete_file(arch_rel);
+                        return Err(EngineError::PlanChanged(format!(
+                            "Failed to compute checksum for newly archived active file '{arch_rel}'."
+                        )));
+                    };
+                    if let Err(err) =
+                        self.db
+                            .record_archived_version(&synvero_state::ArchivedVersionRecord {
+                                job_id: job.id.clone(),
+                                target_root: resolved_target_root.clone(),
+                                archive_rel_path: arch_rel.clone(),
+                                original_rel_path: normalized_original.clone(),
+                                size,
+                                hash,
+                                created_at_ms: chrono::Utc::now().timestamp_millis(),
+                            })
+                    {
+                        let _ = target_ep.delete_file(arch_rel);
+                        return Err(err.into());
+                    }
+                }
+                arch
+            } else {
+                None
+            };
+
+            if let Err(err) = target_ep.write_staged_verified(
+                &normalized_original,
+                &mut staged_file,
+                archived_mtime,
+                Some(expected_rec.size),
+                Some(&expected_rec.hash),
+                true,
+            ) {
+                if let Some(ref arch_rel) = newly_archived {
+                    let _ = target_ep.delete_file(arch_rel);
+                }
+                return Err(err.into());
             }
 
-            let expected_len = archived_bytes.len() as u64;
-            let mut cursor = std::io::Cursor::new(archived_bytes);
-            target_ep.write_atomic_expected_size(
-                &normalized_original,
-                &mut cursor,
-                archived_mtime,
-                Some(expected_len),
-            )?;
+            // W08: Apply retention policy ONLY after the restored file has been published safely.
+            target_ep.prune_archived_versions(&normalized_original, &job.deletion_policy)?;
             Ok(())
         })
     }
@@ -2164,5 +2462,237 @@ mod tests {
             saved.target.expected_marker_id.as_deref(),
             Some("nas-primary-id")
         );
+    }
+
+    #[test]
+    fn w16_legacy_021_manifest_without_archive_checksum_refuses_undo() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("a.txt"), b"updated").unwrap();
+        fs::write(dst.join("a.txt"), b"original").unwrap();
+
+        let paths = AppPaths::from_portable_root(dir.path().join("data"), true).unwrap();
+        let svc = SynveroService::from_paths(paths).unwrap();
+        svc.upsert_job(JobConfig {
+            id: "j-legacy".into(),
+            name: "Legacy Undo".into(),
+            source: EndpointConfig {
+                path: src.display().to_string(),
+                expected_marker_id: None,
+                require_marker: false,
+            },
+            target: EndpointConfig {
+                path: dst.display().to_string(),
+                expected_marker_id: None,
+                require_marker: false,
+            },
+            extra_targets: Vec::new(),
+            mode: SyncMode::Update,
+            custom_rules: None,
+            compare_method: CompareMethod::SizeAndTime,
+            symlink_policy: synvero_core::SymlinkPolicy::Ignore,
+            preserve_permissions: false,
+            filters: FilterConfig::default(),
+            deletion_guard: DeletionGuardConfig::default(),
+            deletion_policy: DeletionPolicy::Versioning {
+                folder_name: ".synvero-versions".into(),
+                max_versions: 5,
+                max_age_days: 0,
+            },
+            transfer: TransferConfig::default(),
+            trigger: TriggerConfig::default(),
+            conflict_policy: ConflictPolicy::default(),
+            hooks: synvero_core::HooksConfig::default(),
+            min_free_space_mb: 0,
+            detect_renames: true,
+            app_exit_process: None,
+            trigger_on_resume: false,
+            pause_on_battery: false,
+            timestamp_tolerance_secs: 2,
+            enabled: true,
+        })
+        .unwrap();
+
+        let res = svc.execute_job("j-legacy", false).unwrap();
+        assert_eq!(res.run.files_updated, 1);
+
+        let mut entries = svc.db.list_run_manifest(&res.run.id).unwrap();
+        assert_eq!(entries.len(), 1);
+        let mut legacy = entries.remove(0);
+        let archive_rel = legacy.archive_path.clone().unwrap();
+        // Simulate pre-0.9.22 manifest row lacking archive_size and archive_hash.
+        legacy.archive_size = None;
+        legacy.archive_hash = None;
+        svc.db.delete_run_manifest(&res.run.id).unwrap();
+        svc.db.insert_run_manifest_entry(&legacy).unwrap();
+
+        // Corrupt archived copy on disk; Undo must refuse without overwriting the intact file.
+        fs::write(dst.join(&archive_rel), b"corrupt-legacy-bytes").unwrap();
+        assert!(svc.undo_last_run("j-legacy").is_err());
+        assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"updated");
+    }
+
+    #[test]
+    fn section5_multi_target_action_id_skips_only_selected_target() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst1 = dir.path().join("dst1");
+        let dst2 = dir.path().join("dst2");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst1).unwrap();
+        fs::create_dir_all(&dst2).unwrap();
+        fs::write(src.join("doc.txt"), b"shared-payload").unwrap();
+
+        let paths = AppPaths::from_portable_root(dir.path().join("data"), true).unwrap();
+        let svc = SynveroService::from_paths(paths).unwrap();
+        svc.upsert_job(JobConfig {
+            id: "j-multi-skip".into(),
+            name: "Multi Skip".into(),
+            source: EndpointConfig {
+                path: src.display().to_string(),
+                expected_marker_id: None,
+                require_marker: false,
+            },
+            target: EndpointConfig {
+                path: dst1.display().to_string(),
+                expected_marker_id: None,
+                require_marker: false,
+            },
+            extra_targets: vec![EndpointConfig {
+                path: dst2.display().to_string(),
+                expected_marker_id: None,
+                require_marker: false,
+            }],
+            mode: SyncMode::Update,
+            custom_rules: None,
+            compare_method: CompareMethod::SizeAndTime,
+            symlink_policy: synvero_core::SymlinkPolicy::Ignore,
+            preserve_permissions: false,
+            filters: FilterConfig::default(),
+            deletion_guard: DeletionGuardConfig::default(),
+            deletion_policy: DeletionPolicy::Permanent,
+            transfer: TransferConfig::default(),
+            trigger: TriggerConfig::default(),
+            conflict_policy: ConflictPolicy::default(),
+            hooks: synvero_core::HooksConfig::default(),
+            min_free_space_mb: 0,
+            detect_renames: true,
+            app_exit_process: None,
+            trigger_on_resume: false,
+            pause_on_battery: false,
+            timestamp_tolerance_secs: 2,
+            enabled: true,
+        })
+        .unwrap();
+
+        let plan = svc.preview_job("j-multi-skip").unwrap();
+        assert_eq!(plan.items.len(), 2);
+        let extra_item = plan
+            .items
+            .iter()
+            .find(|i| i.target_id.is_some())
+            .expect("extra target item must have target_id");
+        let primary_item = plan
+            .items
+            .iter()
+            .find(|i| i.target_id.is_none())
+            .expect("primary target item must have target_id = None");
+        assert_ne!(extra_item.action_id, primary_item.action_id);
+
+        svc.execute_job_verified(
+            "j-multi-skip",
+            false,
+            std::slice::from_ref(&extra_item.action_id),
+            Some(&plan.fingerprint),
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(dst1.join("doc.txt")).unwrap(), b"shared-payload");
+        assert!(
+            !dst2.join("doc.txt").exists(),
+            "skipping extra target action_id must not affect primary target"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn section5_copy_link_exclusive_preserves_late_regular_file() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("real.txt"), b"real").unwrap();
+        std::os::unix::fs::symlink("real.txt", src.join("link.txt")).unwrap();
+
+        let paths = AppPaths::from_portable_root(dir.path().join("data"), true).unwrap();
+        let svc = SynveroService::from_paths(paths).unwrap();
+        svc.upsert_job(JobConfig {
+            id: "j-copylink-race".into(),
+            name: "CopyLink Exclusive".into(),
+            source: EndpointConfig {
+                path: src.display().to_string(),
+                expected_marker_id: None,
+                require_marker: false,
+            },
+            target: EndpointConfig {
+                path: dst.display().to_string(),
+                expected_marker_id: None,
+                require_marker: false,
+            },
+            extra_targets: Vec::new(),
+            mode: SyncMode::AddOnly,
+            custom_rules: None,
+            compare_method: CompareMethod::SizeAndTime,
+            symlink_policy: synvero_core::SymlinkPolicy::CopyLink,
+            preserve_permissions: false,
+            filters: FilterConfig::default(),
+            deletion_guard: DeletionGuardConfig::default(),
+            deletion_policy: DeletionPolicy::Permanent,
+            transfer: TransferConfig {
+                max_retries: 0,
+                concurrency: 1,
+                ..TransferConfig::default()
+            },
+            trigger: TriggerConfig::default(),
+            conflict_policy: ConflictPolicy::default(),
+            hooks: synvero_core::HooksConfig::default(),
+            min_free_space_mb: 0,
+            detect_renames: false,
+            app_exit_process: None,
+            trigger_on_resume: false,
+            pause_on_battery: false,
+            timestamp_tolerance_secs: 2,
+            enabled: true,
+        })
+        .unwrap();
+
+        let plan = svc.preview_job("j-copylink-race").unwrap();
+        let late_path = dst.join("link.txt");
+        let cb = Arc::new(move |ev: synvero_core::SyncProgressEvent| {
+            if ev.completed_files == 0 && !late_path.exists() {
+                fs::write(&late_path, b"late-user-file").unwrap();
+            }
+        });
+        let _ = svc.execute_job_verified(
+            "j-copylink-race",
+            false,
+            &[],
+            Some(&plan.fingerprint),
+            None,
+            Some(cb),
+        );
+
+        let meta = fs::symlink_metadata(dst.join("link.txt")).unwrap();
+        assert!(
+            meta.file_type().is_file(),
+            "late regular file must not be replaced by symlink"
+        );
+        assert_eq!(fs::read(dst.join("link.txt")).unwrap(), b"late-user-file");
     }
 }

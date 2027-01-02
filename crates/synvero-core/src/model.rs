@@ -425,8 +425,17 @@ pub struct ConflictRecord {
     pub target_size: Option<u64>,
     #[ts(type = "number | null")]
     pub target_modified_ms: Option<i64>,
+    #[serde(default)]
+    pub source_hash: Option<String>,
+    #[serde(default)]
+    pub target_hash: Option<String>,
     #[ts(type = "number")]
     pub detected_at_ms: i64,
+}
+
+/// Generates a unique per-target action identifier for selective preview execution.
+pub fn plan_item_action_id(target_scope: &str, action: ActionKind, relative_path: &str) -> String {
+    format!("{target_scope}|{action:?}|{relative_path}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -446,6 +455,12 @@ pub struct PlanItem {
     pub target_modified_ms: Option<i64>,
     pub conflict_kind: Option<ConflictKind>,
     pub reason: String,
+    /// Target scope identifier (`None` for primary target; extra target path for fan-out items).
+    #[serde(default)]
+    pub target_id: Option<String>,
+    /// Unique per-target action identifier (`<target_scope>|<action>|<relative_path>`).
+    #[serde(default)]
+    pub action_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]

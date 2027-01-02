@@ -223,15 +223,20 @@ fn plan_with_endpoints_internal(
         );
     }
 
-    // N11 & V07: Only trust an existing baseline when BOTH resolved source & target roots are
-    // positively confirmed in `job_endpoint_state`. A legacy pre-0.9.21 baseline without an
-    // endpoint-state row (None) or after a macro/target switch is treated as unbound so TwoWay
-    // never deletes source originals.
+    // N11, V07, W17 & W20: Only trust an existing baseline when resolved source/target roots,
+    // sync mode, AND comparison method are positively confirmed in `job_endpoint_state`.
+    // Legacy pre-0.9.21 rows without a binding (or rows from a different mode/compare method)
+    // are isolated so unverified baselines never trigger deletions or silent overwrites.
     let resolved_src = synvero_storage::resolve_endpoint_identity(&job.source.path);
     let resolved_dst = synvero_storage::resolve_endpoint_identity(&job.target.path);
-    let baseline_trusted = db
-        .get_job_endpoint_state(&job.id)?
-        .is_some_and(|(prev_s, prev_d)| prev_s == resolved_src && prev_d == resolved_dst);
+    let cur_mode = sync_mode_str(job.mode);
+    let cur_cmp = compare_method_str(job.compare_method);
+    let baseline_trusted = db.get_job_binding_state(&job.id)?.is_some_and(|st| {
+        st.resolved_source_root == resolved_src
+            && st.resolved_target_root == resolved_dst
+            && st.last_mode == cur_mode
+            && st.last_compare_method == cur_cmp
+    });
     let baseline = if baseline_trusted {
         db.load_baseline(&job.id)?
     } else {
@@ -245,6 +250,24 @@ fn plan_with_endpoints_internal(
         baseline,
         filter,
     })
+}
+
+fn sync_mode_str(mode: synvero_core::SyncMode) -> &'static str {
+    match mode {
+        synvero_core::SyncMode::Update => "update",
+        synvero_core::SyncMode::Mirror => "mirror",
+        synvero_core::SyncMode::TwoWay => "two_way",
+        synvero_core::SyncMode::AddOnly => "add_only",
+        synvero_core::SyncMode::Restore => "restore",
+        synvero_core::SyncMode::Custom => "custom",
+    }
+}
+
+fn compare_method_str(method: CompareMethod) -> &'static str {
+    match method {
+        CompareMethod::SizeAndTime => "size_and_time",
+        CompareMethod::ContentHash => "content_hash",
+    }
 }
 
 #[derive(Default)]
@@ -438,8 +461,19 @@ fn execute_with_endpoints_inner(
     // P0-06 & P1-14: Recompute full summary & per-side deletion safety guard after applying skip_paths.
     if !skip_paths.is_empty() {
         let skipped: HashSet<&str> = skip_paths.iter().map(String::as_str).collect();
-        plan.items
-            .retain(|item| !skipped.contains(item.relative_path.as_str()));
+        let target_scope = if parent_run_id.is_some() {
+            job.target.path.as_str()
+        } else {
+            "primary"
+        };
+        plan.items.retain(|item| {
+            let aid = synvero_core::plan_item_action_id(
+                target_scope,
+                item.action,
+                &item.relative_path,
+            );
+            !skipped.contains(item.relative_path.as_str()) && !skipped.contains(aid.as_str())
+        });
 
         let mut summary = synvero_core::PlanSummary::default();
         let mut target_deletes = 0u32;
@@ -638,17 +672,30 @@ fn execute_with_endpoints_inner(
         }
     }
 
-    // N11 & V07: Persist resolved source/target roots for this job, clearing any unbound legacy
-    // baseline (None) or stale baseline from a previous target before recording the new binding.
+    // N11, V07, W17 & W20: Persist resolved source/target roots, mode, and compare method,
+    // clearing any unbound legacy baseline or baseline from a different endpoint/mode/compare method.
     let resolved_src = synvero_storage::resolve_endpoint_identity(&job.source.path);
     let resolved_dst = synvero_storage::resolve_endpoint_identity(&job.target.path);
-    if !db
-        .get_job_endpoint_state(&job.id)?
-        .is_some_and(|(ps, pd)| ps == resolved_src && pd == resolved_dst)
-    {
+    let cur_mode = sync_mode_str(job.mode);
+    let cur_cmp = compare_method_str(job.compare_method);
+    let binding_matches = db.get_job_binding_state(&job.id)?.is_some_and(|st| {
+        st.resolved_source_root == resolved_src
+            && st.resolved_target_root == resolved_dst
+            && st.last_mode == cur_mode
+            && st.last_compare_method == cur_cmp
+    });
+    if !binding_matches {
         db.clear_job_baseline(&job.id)?;
     }
-    db.set_job_endpoint_state(&job.id, &resolved_src, &resolved_dst)?;
+    db.set_job_binding_state(
+        &job.id,
+        &synvero_state::JobBindingState {
+            resolved_source_root: resolved_src,
+            resolved_target_root: resolved_dst,
+            last_mode: cur_mode.to_string(),
+            last_compare_method: cur_cmp.to_string(),
+        },
+    )?;
 
     let total_files = plan.items.len() as u32;
     let total_bytes = plan.summary.bytes_to_transfer;
@@ -768,26 +815,43 @@ fn execute_with_endpoints_inner(
             if planned_paths.contains(rel_path.as_str()) {
                 continue;
             }
-            if target_entries.contains_key(rel_path) && !initial_baseline.contains_key(rel_path) {
-                let hash = src_entry
-                    .hash
-                    .clone()
-                    .or_else(|| compute_endpoint_blake3(source_ep, rel_path));
-                if let Err(err) = db.upsert_baseline_entry(
-                    &job.id,
-                    &BaselineEntry {
-                        relative_path: rel_path.clone(),
-                        size: src_entry.size,
-                        modified_ms: src_entry.modified_ms,
-                        hash,
-                        synced_at_ms: now_ms,
-                    },
-                ) {
-                    finished.errors.push(RunErrorItem {
-                        relative_path: rel_path.clone(),
-                        message: format!("Failed to persist baseline entry: {err}"),
-                    });
-                }
+            let Some(dst_entry) = target_entries.get(rel_path) else {
+                continue;
+            };
+            if initial_baseline.contains_key(rel_path) {
+                continue;
+            }
+            // W17 & W20: Never fabricate a shared baseline for divergent files skipped by AddOnly
+            // or Custom rules. Only record a baseline when size AND BLAKE3 content hash are
+            // positively confirmed equal on both sides.
+            if src_entry.size != dst_entry.size {
+                continue;
+            }
+            let src_hash = src_entry
+                .hash
+                .clone()
+                .or_else(|| compute_endpoint_blake3(source_ep, rel_path));
+            let dst_hash = dst_entry
+                .hash
+                .clone()
+                .or_else(|| compute_endpoint_blake3(target_ep, rel_path));
+            if src_hash.is_none() || src_hash != dst_hash {
+                continue;
+            }
+            if let Err(err) = db.upsert_baseline_entry(
+                &job.id,
+                &BaselineEntry {
+                    relative_path: rel_path.clone(),
+                    size: src_entry.size,
+                    modified_ms: src_entry.modified_ms,
+                    hash: src_hash,
+                    synced_at_ms: now_ms,
+                },
+            ) {
+                finished.errors.push(RunErrorItem {
+                    relative_path: rel_path.clone(),
+                    message: format!("Failed to persist baseline entry: {err}"),
+                });
             }
         }
 
@@ -857,8 +921,20 @@ fn verify_live_unchanged(
     expected_modified_ms: Option<i64>,
     expected_hash: Option<&str>,
     tolerance_secs: u32,
+    require_exists: bool,
 ) -> Result<(), StorageError> {
     let Some((live_sz, live_ms)) = ep.stat_file(relative_path)? else {
+        if require_exists {
+            return Err(StorageError::Io {
+                path: relative_path.to_string(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!(
+                        "File '{relative_path}' was removed after scan; aborting to preserve user deletion"
+                    ),
+                ),
+            });
+        }
         return Ok(());
     };
     let tol_ms = i64::from(tolerance_secs).max(2) * 1000;
@@ -867,7 +943,7 @@ fn verify_live_unchanged(
             return Err(StorageError::Io {
                 path: relative_path.to_string(),
                 source: std::io::Error::other(format!(
-                    "File '{relative_path}' changed after scan (size {exp_sz} -> {live_sz}); aborting destructive action to protect newer edit"
+                    "File '{relative_path}' changed after scan (size {exp_sz} -> {live_sz}); aborting action to protect newer edit"
                 )),
             });
         }
@@ -877,20 +953,20 @@ fn verify_live_unchanged(
             return Err(StorageError::Io {
                 path: relative_path.to_string(),
                 source: std::io::Error::other(format!(
-                    "File '{relative_path}' modified after scan; aborting destructive action to protect newer edit"
+                    "File '{relative_path}' modified after scan; aborting action to protect newer edit"
                 )),
             });
         }
     }
-    // V05: When a content hash was scanned (e.g. ContentHash mode or rename candidate),
-    // re-verify the live BLAKE3 hash before deleting or renaming so same-size/same-mtime edits are protected.
+    // V05, W01, W02: When a content hash was scanned (e.g. ContentHash mode or rename candidate),
+    // re-verify the live BLAKE3 hash before updating, deleting, or renaming so same-size/same-mtime edits are protected.
     if let Some(exp_hash) = expected_hash {
         let live_hash = compute_endpoint_blake3(ep, relative_path);
         if live_hash.as_deref() != Some(exp_hash) {
             return Err(StorageError::Io {
                 path: relative_path.to_string(),
                 source: std::io::Error::other(format!(
-                    "File '{relative_path}' content hash changed after scan; aborting destructive action to protect newer edit"
+                    "File '{relative_path}' content hash changed after scan; aborting action to protect newer edit"
                 )),
             });
         }
@@ -916,14 +992,53 @@ fn record_manifest_entry(
     new_modified_ms: Option<i64>,
     new_hash: Option<String>,
     prior_baseline: Option<&BaselineEntry>,
-) {
-    // V10: Record exact size and BLAKE3 hash of any archived backup copy so Undo can verify
-    // archive integrity before replacing a live file.
+    now_ms: i64,
+) -> bool {
+    let resolved_src = synvero_storage::resolve_endpoint_identity(&job.source.path);
+    let resolved_dst = synvero_storage::resolve_endpoint_identity(&job.target.path);
+    let resolved_side = if side == "source" {
+        &resolved_src
+    } else {
+        &resolved_dst
+    };
+    // V10, W06 & W16: Record exact size and BLAKE3 hash of any archived backup copy in BOTH
+    // `archived_versions` (for the version browser) AND `run_manifest` (for Undo). Refuse to
+    // report success or prune older versions if integrity capture fails.
     let (archive_size, archive_hash) = match archive_path.as_deref() {
         Some(arch_rel) => {
             let sz = side_ep.stat_file(arch_rel).ok().flatten().map(|(s, _)| s);
             let h = compute_endpoint_blake3(side_ep, arch_rel);
-            (sz, h)
+            match (sz, h) {
+                (Some(size), Some(hash)) => {
+                    if let Err(err) = db.record_archived_version(
+                        &synvero_state::ArchivedVersionRecord {
+                            job_id: job.id.clone(),
+                            target_root: resolved_side.clone(),
+                            archive_rel_path: arch_rel.to_string(),
+                            original_rel_path: relative_path.to_string(),
+                            size,
+                            hash: hash.clone(),
+                            created_at_ms: now_ms,
+                        },
+                    ) {
+                        counters.lock().unwrap().errors.push(RunErrorItem {
+                            relative_path: relative_path.to_string(),
+                            message: format!("Failed to persist archived version checksum: {err}"),
+                        });
+                        return false;
+                    }
+                    (Some(size), Some(hash))
+                }
+                _ => {
+                    counters.lock().unwrap().errors.push(RunErrorItem {
+                        relative_path: relative_path.to_string(),
+                        message: format!(
+                            "Failed to capture integrity checksum for archive copy '{arch_rel}'"
+                        ),
+                    });
+                    return false;
+                }
+            }
         }
         None => (None, None),
     };
@@ -942,8 +1057,8 @@ fn record_manifest_entry(
         new_modified_ms,
         new_hash,
         undone: false,
-        source_root: synvero_storage::resolve_endpoint_identity(&job.source.path),
-        target_root: synvero_storage::resolve_endpoint_identity(&job.target.path),
+        source_root: resolved_src,
+        target_root: resolved_dst,
         source_marker_id: job.source.expected_marker_id.clone(),
         target_marker_id: job.target.expected_marker_id.clone(),
         prior_baseline_size: prior_baseline.map(|b| b.size),
@@ -955,7 +1070,9 @@ fn record_manifest_entry(
             relative_path: relative_path.to_string(),
             message: format!("Failed to persist run manifest entry: {err}"),
         });
+        return false;
     }
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -978,35 +1095,77 @@ fn execute_single_item(
     match item.action {
         ActionKind::CopyToTarget | ActionKind::UpdateTarget => {
             let is_update = item.action == ActionKind::UpdateTarget;
+            let src_hash = source_entries
+                .get(&item.relative_path)
+                .and_then(|e| e.hash.as_deref());
+            let dst_hash = target_entries
+                .get(&item.relative_path)
+                .and_then(|e| e.hash.as_deref());
             let op = || -> Result<TransferOutcome, StorageError> {
+                // W01, W03: Verify live destination still matches the planned state before updating.
+                if is_update {
+                    verify_live_unchanged(
+                        target_ep,
+                        &item.relative_path,
+                        item.target_size,
+                        item.target_modified_ms,
+                        dst_hash,
+                        job.timestamp_tolerance_secs,
+                        true,
+                    )?;
+                }
+                // W02, W04, W09: Verify live source still matches the planned state BEFORE archiving.
+                verify_live_unchanged(
+                    source_ep,
+                    &item.relative_path,
+                    item.source_size,
+                    item.source_modified_ms,
+                    src_hash,
+                    job.timestamp_tolerance_secs,
+                    true,
+                )?;
+                // W09: Archive without pruning so a failed transfer never removes the previous version.
                 let archived_rel = if is_update {
-                    target_ep
-                        .archive_before_overwrite_returning_path(&item.relative_path, &job.deletion_policy)?
+                    target_ep.archive_without_pruning(&item.relative_path, &job.deletion_policy)?
                 } else {
                     None
                 };
-                let (bytes_written, file_size, modified_ms, hash) = transfer_file_with_options(
+                match transfer_file_with_options_verified(
                     source_ep,
                     target_ep,
                     &item.relative_path,
                     is_update,
                     item.source_size,
+                    src_hash,
                     job,
                     limiter.cloned(),
                     cancel_flag.cloned(),
-                )?;
-                Ok((bytes_written, file_size, modified_ms, hash, archived_rel))
+                ) {
+                    Ok((bytes_written, file_size, modified_ms, hash)) => {
+                        Ok((bytes_written, file_size, modified_ms, hash, archived_rel))
+                    }
+                    Err(err) => {
+                        if let Some(ref arch_rel) = archived_rel {
+                            let _ = target_ep.delete_file(arch_rel);
+                        }
+                        Err(err)
+                    }
+                }
             };
             match run_with_retry(&job.transfer, cancel_flag, op) {
                 Ok((bytes_written, file_size, modified_ms, hash, archived_rel)) => {
-                    record_manifest_entry(
+                    let manifest_ok = record_manifest_entry(
                         db,
                         counters,
                         run_id,
                         job,
                         "target",
                         target_ep,
-                        if is_update { "update_target" } else { "copy_to_target" },
+                        if is_update {
+                            "update_target"
+                        } else {
+                            "copy_to_target"
+                        },
                         &item.relative_path,
                         None,
                         archived_rel,
@@ -1014,7 +1173,11 @@ fn execute_single_item(
                         Some(modified_ms),
                         hash.clone(),
                         prior_bl,
+                        now_ms,
                     );
+                    if !manifest_ok {
+                        return;
+                    }
                     if let Err(err) = db.upsert_baseline_entry(
                         &job.id,
                         &BaselineEntry {
@@ -1030,6 +1193,11 @@ fn execute_single_item(
                             message: format!("Failed to persist baseline state: {err}"),
                         });
                         return;
+                    }
+                    // W09: Prune older versions ONLY after replacement AND DB persistence succeed.
+                    if is_update {
+                        let _ = target_ep
+                            .prune_archived_versions(&item.relative_path, &job.deletion_policy);
                     }
                     let mut c = counters.lock().unwrap();
                     c.bytes_transferred += bytes_written;
@@ -1060,17 +1228,23 @@ fn execute_single_item(
                     item.target_modified_ms,
                     expected_hash,
                     job.timestamp_tolerance_secs,
+                    false,
                 )?;
-                let archived_rel = target_ep
-                    .archive_before_overwrite_returning_path(&item.relative_path, &job.deletion_policy)?;
+                let archived_rel =
+                    target_ep.archive_without_pruning(&item.relative_path, &job.deletion_policy)?;
                 if !matches!(job.deletion_policy, DeletionPolicy::RecycleBin) {
-                    target_ep.delete_file(&item.relative_path)?;
+                    if let Err(err) = target_ep.delete_file(&item.relative_path) {
+                        if let Some(ref arch_rel) = archived_rel {
+                            let _ = target_ep.delete_file(arch_rel);
+                        }
+                        return Err(err);
+                    }
                 }
                 Ok(archived_rel)
             };
             match run_with_retry(&job.transfer, cancel_flag, op) {
                 Ok(archived_rel) => {
-                    record_manifest_entry(
+                    let manifest_ok = record_manifest_entry(
                         db,
                         counters,
                         run_id,
@@ -1085,7 +1259,11 @@ fn execute_single_item(
                         None,
                         None,
                         prior_bl,
+                        now_ms,
                     );
+                    if !manifest_ok {
+                        return;
+                    }
                     if let Err(err) = db.delete_baseline_entry(&job.id, &item.relative_path) {
                         counters.lock().unwrap().errors.push(RunErrorItem {
                             relative_path: item.relative_path.clone(),
@@ -1093,6 +1271,8 @@ fn execute_single_item(
                         });
                         return;
                     }
+                    let _ = target_ep
+                        .prune_archived_versions(&item.relative_path, &job.deletion_policy);
                     counters.lock().unwrap().files_deleted += 1;
                 }
                 Err(err) => {
@@ -1105,35 +1285,76 @@ fn execute_single_item(
         }
         ActionKind::CopyToSource | ActionKind::UpdateSource => {
             let is_update = item.action == ActionKind::UpdateSource;
+            let src_hash = source_entries
+                .get(&item.relative_path)
+                .and_then(|e| e.hash.as_deref());
+            let dst_hash = target_entries
+                .get(&item.relative_path)
+                .and_then(|e| e.hash.as_deref());
             let op = || -> Result<TransferOutcome, StorageError> {
+                // W01, W03: Verify live source (destination of this reverse copy) is unchanged.
+                if is_update {
+                    verify_live_unchanged(
+                        source_ep,
+                        &item.relative_path,
+                        item.source_size,
+                        item.source_modified_ms,
+                        src_hash,
+                        job.timestamp_tolerance_secs,
+                        true,
+                    )?;
+                }
+                // W02, W04, W09: Verify live target (sender of this reverse copy) is unchanged BEFORE archiving.
+                verify_live_unchanged(
+                    target_ep,
+                    &item.relative_path,
+                    item.target_size,
+                    item.target_modified_ms,
+                    dst_hash,
+                    job.timestamp_tolerance_secs,
+                    true,
+                )?;
                 let archived_rel = if is_update {
-                    source_ep
-                        .archive_before_overwrite_returning_path(&item.relative_path, &job.deletion_policy)?
+                    source_ep.archive_without_pruning(&item.relative_path, &job.deletion_policy)?
                 } else {
                     None
                 };
-                let (bytes_written, file_size, modified_ms, hash) = transfer_file_with_options(
+                match transfer_file_with_options_verified(
                     target_ep,
                     source_ep,
                     &item.relative_path,
                     is_update,
                     item.target_size,
+                    dst_hash,
                     job,
                     limiter.cloned(),
                     cancel_flag.cloned(),
-                )?;
-                Ok((bytes_written, file_size, modified_ms, hash, archived_rel))
+                ) {
+                    Ok((bytes_written, file_size, modified_ms, hash)) => {
+                        Ok((bytes_written, file_size, modified_ms, hash, archived_rel))
+                    }
+                    Err(err) => {
+                        if let Some(ref arch_rel) = archived_rel {
+                            let _ = source_ep.delete_file(arch_rel);
+                        }
+                        Err(err)
+                    }
+                }
             };
             match run_with_retry(&job.transfer, cancel_flag, op) {
                 Ok((bytes_written, file_size, modified_ms, hash, archived_rel)) => {
-                    record_manifest_entry(
+                    let manifest_ok = record_manifest_entry(
                         db,
                         counters,
                         run_id,
                         job,
                         "source",
                         source_ep,
-                        if is_update { "update_source" } else { "copy_to_source" },
+                        if is_update {
+                            "update_source"
+                        } else {
+                            "copy_to_source"
+                        },
                         &item.relative_path,
                         None,
                         archived_rel,
@@ -1141,7 +1362,11 @@ fn execute_single_item(
                         Some(modified_ms),
                         hash.clone(),
                         prior_bl,
+                        now_ms,
                     );
+                    if !manifest_ok {
+                        return;
+                    }
                     if let Err(err) = db.upsert_baseline_entry(
                         &job.id,
                         &BaselineEntry {
@@ -1157,6 +1382,10 @@ fn execute_single_item(
                             message: format!("Failed to persist baseline state: {err}"),
                         });
                         return;
+                    }
+                    if is_update {
+                        let _ = source_ep
+                            .prune_archived_versions(&item.relative_path, &job.deletion_policy);
                     }
                     let mut c = counters.lock().unwrap();
                     c.bytes_transferred += bytes_written;
@@ -1188,6 +1417,7 @@ fn execute_single_item(
                             Some(old.modified_ms),
                             old.hash.as_deref(),
                             job.timestamp_tolerance_secs,
+                            true,
                         )?;
                     }
                     target_ep.rename_file_exclusive(from, &item.relative_path)
@@ -1195,7 +1425,7 @@ fn execute_single_item(
                 match run_with_retry(&job.transfer, cancel_flag, op) {
                     Ok(()) => {
                         let hash = compute_endpoint_blake3(source_ep, &item.relative_path);
-                        record_manifest_entry(
+                        let manifest_ok = record_manifest_entry(
                             db,
                             counters,
                             run_id,
@@ -1210,7 +1440,11 @@ fn execute_single_item(
                             item.source_modified_ms,
                             hash.clone(),
                             initial_baseline.get(from),
+                            now_ms,
                         );
+                        if !manifest_ok {
+                            return;
+                        }
                         if let Err(err) = db.delete_baseline_entry(&job.id, from) {
                             counters.lock().unwrap().errors.push(RunErrorItem {
                                 relative_path: item.relative_path.clone(),
@@ -1258,17 +1492,23 @@ fn execute_single_item(
                     item.source_modified_ms,
                     expected_hash,
                     job.timestamp_tolerance_secs,
+                    false,
                 )?;
-                let archived_rel = source_ep
-                    .archive_before_overwrite_returning_path(&item.relative_path, &job.deletion_policy)?;
+                let archived_rel =
+                    source_ep.archive_without_pruning(&item.relative_path, &job.deletion_policy)?;
                 if !matches!(job.deletion_policy, DeletionPolicy::RecycleBin) {
-                    source_ep.delete_file(&item.relative_path)?;
+                    if let Err(err) = source_ep.delete_file(&item.relative_path) {
+                        if let Some(ref arch_rel) = archived_rel {
+                            let _ = source_ep.delete_file(arch_rel);
+                        }
+                        return Err(err);
+                    }
                 }
                 Ok(archived_rel)
             };
             match run_with_retry(&job.transfer, cancel_flag, op) {
                 Ok(archived_rel) => {
-                    record_manifest_entry(
+                    let manifest_ok = record_manifest_entry(
                         db,
                         counters,
                         run_id,
@@ -1283,7 +1523,11 @@ fn execute_single_item(
                         None,
                         None,
                         prior_bl,
+                        now_ms,
                     );
+                    if !manifest_ok {
+                        return;
+                    }
                     if let Err(err) = db.delete_baseline_entry(&job.id, &item.relative_path) {
                         counters.lock().unwrap().errors.push(RunErrorItem {
                             relative_path: item.relative_path.clone(),
@@ -1291,6 +1535,8 @@ fn execute_single_item(
                         });
                         return;
                     }
+                    let _ = source_ep
+                        .prune_archived_versions(&item.relative_path, &job.deletion_policy);
                     counters.lock().unwrap().files_deleted += 1;
                 }
                 Err(err) => {
@@ -1303,29 +1549,62 @@ fn execute_single_item(
         }
         ActionKind::KeepBoth => {
             type KeepBothResult = (u64, i64, String, String, u64, i64, String);
+            let src_hash = source_entries
+                .get(&item.relative_path)
+                .and_then(|e| e.hash.as_deref());
+            let dst_hash = target_entries
+                .get(&item.relative_path)
+                .and_then(|e| e.hash.as_deref());
             let op = || -> Result<KeepBothResult, StorageError> {
+                verify_live_unchanged(
+                    source_ep,
+                    &item.relative_path,
+                    item.source_size,
+                    item.source_modified_ms,
+                    src_hash,
+                    job.timestamp_tolerance_secs,
+                    true,
+                )?;
+                verify_live_unchanged(
+                    target_ep,
+                    &item.relative_path,
+                    item.target_size,
+                    item.target_modified_ms,
+                    dst_hash,
+                    job.timestamp_tolerance_secs,
+                    true,
+                )?;
                 let copy_path = conflict_copy_path(&item.relative_path);
-                let (t_bytes, t_mtime, t_hash) = copy_between_to_path_cancellable(
+                let (t_bytes, t_mtime, t_hash) = copy_between_to_path_verified(
                     target_ep,
                     source_ep,
                     &item.relative_path,
                     &copy_path,
+                    item.target_size,
+                    dst_hash,
+                    true,
                     limiter.cloned(),
                     cancel_flag.cloned(),
                 )?;
-                let _ = copy_between_to_path_cancellable(
+                let _ = copy_between_to_path_verified(
                     target_ep,
                     target_ep,
                     &item.relative_path,
                     &copy_path,
+                    item.target_size,
+                    dst_hash,
+                    true,
                     limiter.cloned(),
                     cancel_flag.cloned(),
                 )?;
-                let (s_bytes, s_mtime, s_hash) = copy_between_to_path_cancellable(
+                let (s_bytes, s_mtime, s_hash) = copy_between_to_path_verified(
                     source_ep,
                     target_ep,
                     &item.relative_path,
                     &item.relative_path,
+                    item.source_size,
+                    src_hash,
+                    false,
                     limiter.cloned(),
                     cancel_flag.cloned(),
                 )?;
@@ -1378,6 +1657,24 @@ fn execute_single_item(
             }
         }
         ActionKind::Conflict => {
+            // W05: Always snapshot BLAKE3 content hashes on both sides so manual conflict
+            // resolution rejects equal-length same-mtime edits made after detection.
+            let source_hash = if item.source_size.is_some() {
+                source_entries
+                    .get(&item.relative_path)
+                    .and_then(|e| e.hash.clone())
+                    .or_else(|| compute_endpoint_blake3(source_ep, &item.relative_path))
+            } else {
+                None
+            };
+            let target_hash = if item.target_size.is_some() {
+                target_entries
+                    .get(&item.relative_path)
+                    .and_then(|e| e.hash.clone())
+                    .or_else(|| compute_endpoint_blake3(target_ep, &item.relative_path))
+            } else {
+                None
+            };
             let record = ConflictRecord {
                 id: Uuid::new_v4().to_string(),
                 job_id: job.id.clone(),
@@ -1388,6 +1685,8 @@ fn execute_single_item(
                 source_modified_ms: item.source_modified_ms,
                 target_size: item.target_size,
                 target_modified_ms: item.target_modified_ms,
+                source_hash,
+                target_hash,
                 detected_at_ms: now_ms,
             };
             if let Err(err) = db.upsert_conflict(&record) {
@@ -1476,6 +1775,7 @@ pub(crate) fn copy_between_to_path_verified(
     src_relative_path: &str,
     dst_relative_path: &str,
     expected_size: Option<u64>,
+    expected_hash: Option<&str>,
     exclusive_new: bool,
     limiter: Option<Arc<BandwidthLimiter>>,
     cancel_flag: Option<Arc<AtomicBool>>,
@@ -1487,20 +1787,27 @@ pub(crate) fn copy_between_to_path_verified(
     };
     let throttled = ThrottledReader::new(cancellable, limiter);
     let mut hashing = HashingReader::new(throttled);
-    let bytes = if exclusive_new {
-        to.write_new_exclusive(dst_relative_path, &mut hashing, modified_ms, expected_size)?
-    } else {
-        to.write_atomic_expected_size(
-            dst_relative_path,
-            &mut hashing,
-            modified_ms,
-            expected_size,
-        )?
-    };
+    let (bytes, staged_hash) = to.write_staged_verified(
+        dst_relative_path,
+        &mut hashing,
+        modified_ms,
+        expected_size,
+        expected_hash,
+        !exclusive_new,
+    )?;
     let hash_hex = hashing.finalize_hex();
+    if staged_hash != hash_hex {
+        return Err(StorageError::Io {
+            path: dst_relative_path.to_string(),
+            source: std::io::Error::other(format!(
+                "Staged BLAKE3 mismatch for '{dst_relative_path}' (stream {hash_hex}, staged {staged_hash})"
+            )),
+        });
+    }
     Ok((bytes, modified_ms, hash_hex))
 }
 
+#[allow(dead_code)]
 pub(crate) fn copy_between_to_path_cancellable(
     from: &dyn Endpoint,
     to: &dyn Endpoint,
@@ -1515,12 +1822,14 @@ pub(crate) fn copy_between_to_path_cancellable(
         src_relative_path,
         dst_relative_path,
         None,
+        None,
         false,
         limiter,
         cancel_flag,
     )
 }
 
+#[allow(dead_code)]
 pub(crate) fn copy_between_to_path(
     from: &dyn Endpoint,
     to: &dyn Endpoint,
@@ -1531,6 +1840,7 @@ pub(crate) fn copy_between_to_path(
     copy_between_to_path_cancellable(from, to, src_relative_path, dst_relative_path, limiter, None)
 }
 
+#[allow(dead_code)]
 pub(crate) fn copy_between(
     from: &dyn Endpoint,
     to: &dyn Endpoint,
@@ -1546,7 +1856,8 @@ pub(crate) fn copy_between(
 /// 3. `preserve_permissions`: propagates POSIX mode bits (Unix) or read-only flags (Windows).
 ///
 /// Returns `(bytes_written_on_wire, final_file_size, modified_ms, optional_blake3_hash)`.
-#[allow(clippy::too_many_arguments)]
+/// Preserves the 8-argument signature used by regression suites (`review_transfer.rs`).
+#[allow(dead_code, clippy::too_many_arguments)]
 fn transfer_file_with_options(
     from: &dyn Endpoint,
     to: &dyn Endpoint,
@@ -1557,18 +1868,38 @@ fn transfer_file_with_options(
     limiter: Option<Arc<BandwidthLimiter>>,
     cancel_flag: Option<Arc<AtomicBool>>,
 ) -> Result<(u64, u64, i64, Option<String>), StorageError> {
+    transfer_file_with_options_verified(
+        from,
+        to,
+        relative_path,
+        is_update,
+        expected_size,
+        None,
+        job,
+        limiter,
+        cancel_flag,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transfer_file_with_options_verified(
+    from: &dyn Endpoint,
+    to: &dyn Endpoint,
+    relative_path: &str,
+    is_update: bool,
+    expected_size: Option<u64>,
+    expected_hash: Option<&str>,
+    job: &JobConfig,
+    limiter: Option<Arc<BandwidthLimiter>>,
+    cancel_flag: Option<Arc<AtomicBool>>,
+) -> Result<(u64, u64, i64, Option<String>), StorageError> {
     if job.symlink_policy == synvero_core::SymlinkPolicy::CopyLink {
         if let Some(link_target) = from.read_symlink(relative_path)? {
-            if !is_update && to.stat_file(relative_path)?.is_some() {
-                return Err(StorageError::Io {
-                    path: relative_path.to_string(),
-                    source: std::io::Error::new(
-                        std::io::ErrorKind::AlreadyExists,
-                        format!("Destination '{relative_path}' already exists; refusing to overwrite with symlink"),
-                    ),
-                });
+            if !is_update {
+                to.write_symlink_exclusive(relative_path, &link_target)?;
+            } else {
+                to.write_symlink(relative_path, &link_target)?;
             }
-            to.write_symlink(relative_path, &link_target)?;
             return Ok((0, 0, Utc::now().timestamp_millis(), None));
         }
     }
@@ -1598,10 +1929,12 @@ fn transfer_file_with_options(
                             });
                         }
                     }
-                    match crate::delta::sync_file_delta(
+                    match crate::delta::sync_file_delta_verified(
                         &src_path,
                         &dst_path,
                         crate::delta::DEFAULT_BLOCK_SIZE,
+                        expected_hash,
+                        cancel_flag.as_deref(),
                     ) {
                         Ok(stats) => {
                             tracing::debug!(
@@ -1631,6 +1964,16 @@ fn transfer_file_with_options(
                             ));
                         }
                         Err(err) => {
+                            let msg = err.to_string();
+                            if msg.contains("sync cancelled by user")
+                                || msg.contains("size mismatch")
+                                || msg.contains("content hash changed")
+                            {
+                                return Err(StorageError::Io {
+                                    path: relative_path.to_string(),
+                                    source: err,
+                                });
+                            }
                             tracing::debug!(
                                 path = %relative_path,
                                 error = %err,
@@ -1643,9 +1986,9 @@ fn transfer_file_with_options(
         }
     }
 
-    // R06, N05 & V03: Pass expected_size so staged bytes are verified BEFORE publish, and use
-    // write_new_exclusive for EVERY brand-new file creation (`!is_update`) across all sync modes
-    // so a file created after scan is NEVER overwritten silently.
+    // R06, N05, V03 & W02: Stage bytes and verify BOTH expected_size and expected_hash BEFORE
+    // publishing; use atomic exclusive creation for every brand-new file (`!is_update`) across
+    // all sync modes so a file created after scan is NEVER overwritten silently.
     let exclusive_new = !is_update;
     let (bytes, modified_ms, hash_hex) = copy_between_to_path_verified(
         from,
@@ -1653,6 +1996,7 @@ fn transfer_file_with_options(
         relative_path,
         relative_path,
         expected_size,
+        expected_hash,
         exclusive_new,
         limiter,
         cancel_flag,
@@ -1967,6 +2311,44 @@ mod tests {
         ) -> Result<u64, StorageError> {
             self.0.write_atomic(relative_path, reader, modified_ms)
         }
+        fn write_atomic_expected_size(
+            &self,
+            relative_path: &str,
+            reader: &mut dyn Read,
+            modified_ms: i64,
+            expected_size: Option<u64>,
+        ) -> Result<u64, StorageError> {
+            self.0
+                .write_atomic_expected_size(relative_path, reader, modified_ms, expected_size)
+        }
+        fn write_staged_verified(
+            &self,
+            relative_path: &str,
+            reader: &mut dyn Read,
+            modified_ms: i64,
+            expected_size: Option<u64>,
+            expected_hash: Option<&str>,
+            allow_overwrite: bool,
+        ) -> Result<(u64, String), StorageError> {
+            self.0.write_staged_verified(
+                relative_path,
+                reader,
+                modified_ms,
+                expected_size,
+                expected_hash,
+                allow_overwrite,
+            )
+        }
+        fn write_new_exclusive(
+            &self,
+            relative_path: &str,
+            reader: &mut dyn Read,
+            modified_ms: i64,
+            expected_size: Option<u64>,
+        ) -> Result<u64, StorageError> {
+            self.0
+                .write_new_exclusive(relative_path, reader, modified_ms, expected_size)
+        }
         fn archive_before_overwrite(
             &self,
             _relative_path: &str,
@@ -1978,11 +2360,32 @@ mod tests {
                 Err(StorageError::Unsupported("not supported".into()))
             }
         }
+        fn archive_without_pruning(
+            &self,
+            _relative_path: &str,
+            policy: &DeletionPolicy,
+        ) -> Result<Option<String>, StorageError> {
+            if matches!(policy, DeletionPolicy::Permanent) {
+                Ok(None)
+            } else {
+                Err(StorageError::Unsupported("not supported".into()))
+            }
+        }
+        fn prune_archived_versions(
+            &self,
+            _relative_path: &str,
+            _policy: &DeletionPolicy,
+        ) -> Result<(), StorageError> {
+            Ok(())
+        }
         fn delete_file(&self, relative_path: &str) -> Result<(), StorageError> {
             self.0.delete_file(relative_path)
         }
         fn rename_file(&self, from: &str, to: &str) -> Result<(), StorageError> {
             self.0.rename_file(from, to)
+        }
+        fn rename_file_exclusive(&self, from: &str, to: &str) -> Result<(), StorageError> {
+            self.0.rename_file_exclusive(from, to)
         }
         fn delete_with_policy(
             &self,
