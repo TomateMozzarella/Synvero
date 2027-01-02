@@ -71,3 +71,23 @@ pub fn strip_uri_password(raw: &str) -> String {
     let user = creds.split(':').next().unwrap_or(creds);
     format!("{scheme}{user}@{host}{path}")
 }
+
+/// N02 & N11: Resolves a configured endpoint path (expanding `%ENV%` / date macros and
+/// canonicalizing local paths) into a stable identity string bound to baselines and run manifests.
+pub fn resolve_endpoint_identity(raw_path: &str) -> String {
+    let trimmed = raw_path.trim();
+    if is_webdav_uri(trimmed) || trimmed.starts_with("sftp://") {
+        return strip_uri_password(trimmed).trim_end_matches('/').to_string();
+    }
+    let expanded = synvero_core::expand_path_macros(trimmed);
+    let path = std::path::PathBuf::from(&expanded);
+    let resolved = std::fs::canonicalize(&path).unwrap_or(path);
+    let s = resolved.to_string_lossy().replace('\\', "/");
+    let stripped = s.strip_prefix("//?/").unwrap_or(&s);
+    let clean = stripped.trim_end_matches('/');
+    if cfg!(windows) {
+        clean.to_ascii_lowercase()
+    } else {
+        clean.to_string()
+    }
+}

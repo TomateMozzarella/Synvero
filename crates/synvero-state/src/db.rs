@@ -7,9 +7,10 @@ use synvero_core::{BaselineEntry, ConflictKind, ConflictRecord, RunRecord, RunSt
 use thiserror::Error;
 
 /// Durable per-file record of every action performed during a sync run, enabling exact
-/// run-scoped Undo bound to endpoint identity and prior baseline state (P1-08, R01, R02, R03).
+/// run-scoped Undo bound to resolved endpoint identity, content hash, and prior baseline (P1-08, R01-R03, N01, N02, N07, N13).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunManifestEntry {
+    pub id: i64,
     pub run_id: String,
     pub job_id: String,
     pub side: String,
@@ -19,6 +20,8 @@ pub struct RunManifestEntry {
     pub archive_path: Option<String>,
     pub new_size: Option<u64>,
     pub new_modified_ms: Option<i64>,
+    pub new_hash: Option<String>,
+    pub undone: bool,
     pub source_root: String,
     pub target_root: String,
     pub target_marker_id: Option<String>,
@@ -79,6 +82,12 @@ impl StateDb {
                 PRIMARY KEY (job_id, relative_path)
             );
 
+            CREATE TABLE IF NOT EXISTS job_endpoint_state (
+                job_id TEXT PRIMARY KEY,
+                resolved_source_root TEXT NOT NULL,
+                resolved_target_root TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS run_history (
                 id TEXT PRIMARY KEY,
                 job_id TEXT NOT NULL,
@@ -110,6 +119,8 @@ impl StateDb {
                 archive_path TEXT,
                 new_size INTEGER,
                 new_modified_ms INTEGER,
+                new_hash TEXT,
+                undone INTEGER NOT NULL DEFAULT 0,
                 source_root TEXT NOT NULL DEFAULT '',
                 target_root TEXT NOT NULL DEFAULT '',
                 target_marker_id TEXT,
@@ -136,8 +147,13 @@ impl StateDb {
             );
             "#,
         )?;
-        // Idempotent additive column migrations for existing pre-0.9.20 databases.
+        // Idempotent additive column migrations for existing databases.
         let _ = conn.execute("ALTER TABLE run_history ADD COLUMN parent_run_id TEXT", []);
+        let _ = conn.execute("ALTER TABLE run_manifest ADD COLUMN new_hash TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE run_manifest ADD COLUMN undone INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         let _ = conn.execute(
             "ALTER TABLE run_manifest ADD COLUMN source_root TEXT NOT NULL DEFAULT ''",
             [],
@@ -440,14 +456,46 @@ impl StateDb {
             .map_err(DbError::from)
     }
 
+    pub fn get_job_endpoint_state(
+        &self,
+        job_id: &str,
+    ) -> Result<Option<(String, String)>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT resolved_source_root, resolved_target_root FROM job_endpoint_state WHERE job_id = ?1",
+        )?;
+        stmt.query_row([job_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()
+            .map_err(DbError::from)
+    }
+
+    pub fn set_job_endpoint_state(
+        &self,
+        job_id: &str,
+        resolved_source_root: &str,
+        resolved_target_root: &str,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO job_endpoint_state (job_id, resolved_source_root, resolved_target_root)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(job_id) DO UPDATE SET
+               resolved_source_root = excluded.resolved_source_root,
+               resolved_target_root = excluded.resolved_target_root",
+            params![job_id, resolved_source_root, resolved_target_root],
+        )?;
+        Ok(())
+    }
+
     pub fn insert_run_manifest_entry(&self, entry: &RunManifestEntry) -> Result<(), DbError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             r#"
             INSERT INTO run_manifest
                 (run_id, job_id, side, action, relative_path, rename_from, archive_path, new_size, new_modified_ms,
-                 source_root, target_root, target_marker_id, prior_baseline_size, prior_baseline_modified_ms, prior_baseline_hash)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                 new_hash, undone, source_root, target_root, target_marker_id,
+                 prior_baseline_size, prior_baseline_modified_ms, prior_baseline_hash)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
             "#,
             params![
                 entry.run_id,
@@ -459,6 +507,8 @@ impl StateDb {
                 entry.archive_path,
                 entry.new_size.map(|v| v as i64),
                 entry.new_modified_ms,
+                entry.new_hash,
+                if entry.undone { 1i64 } else { 0i64 },
                 entry.source_root,
                 entry.target_root,
                 entry.target_marker_id,
@@ -474,32 +524,15 @@ impl StateDb {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             r#"
-            SELECT run_id, job_id, side, action, relative_path, rename_from, archive_path, new_size, new_modified_ms,
-                   source_root, target_root, target_marker_id, prior_baseline_size, prior_baseline_modified_ms, prior_baseline_hash
+            SELECT id, run_id, job_id, side, action, relative_path, rename_from, archive_path, new_size, new_modified_ms,
+                   new_hash, undone, source_root, target_root, target_marker_id,
+                   prior_baseline_size, prior_baseline_modified_ms, prior_baseline_hash
             FROM run_manifest
             WHERE run_id = ?1
             ORDER BY id DESC
             "#,
         )?;
-        let rows = stmt.query_map(params![run_id], |row| {
-            Ok(RunManifestEntry {
-                run_id: row.get(0)?,
-                job_id: row.get(1)?,
-                side: row.get(2)?,
-                action: row.get(3)?,
-                relative_path: row.get(4)?,
-                rename_from: row.get(5)?,
-                archive_path: row.get(6)?,
-                new_size: row.get::<_, Option<i64>>(7)?.map(|v| v as u64),
-                new_modified_ms: row.get(8)?,
-                source_root: row.get(9)?,
-                target_root: row.get(10)?,
-                target_marker_id: row.get(11)?,
-                prior_baseline_size: row.get::<_, Option<i64>>(12)?.map(|v| v as u64),
-                prior_baseline_modified_ms: row.get(13)?,
-                prior_baseline_hash: row.get(14)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![run_id], map_manifest_row)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -507,11 +540,70 @@ impl StateDb {
         Ok(out)
     }
 
-    pub fn delete_run_manifest(&self, run_id: &str) -> Result<(), DbError> {
+    /// Returns manifest entries for `run_id` AND all child extra-target sub-runs (N07).
+    pub fn list_run_manifest_with_sub_runs(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<RunManifestEntry>, DbError> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM run_manifest WHERE run_id = ?1", params![run_id])?;
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, run_id, job_id, side, action, relative_path, rename_from, archive_path, new_size, new_modified_ms,
+                   new_hash, undone, source_root, target_root, target_marker_id,
+                   prior_baseline_size, prior_baseline_modified_ms, prior_baseline_hash
+            FROM run_manifest
+            WHERE run_id = ?1 OR run_id IN (SELECT id FROM run_history WHERE parent_run_id = ?1)
+            ORDER BY id DESC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![run_id], map_manifest_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn mark_manifest_entry_undone(&self, entry_id: i64) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE run_manifest SET undone = 1 WHERE id = ?1",
+            params![entry_id],
+        )?;
         Ok(())
     }
+
+    pub fn delete_run_manifest(&self, run_id: &str) -> Result<(), DbError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM run_manifest WHERE run_id = ?1 OR run_id IN (SELECT id FROM run_history WHERE parent_run_id = ?1)",
+            params![run_id],
+        )?;
+        Ok(())
+    }
+}
+
+fn map_manifest_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunManifestEntry> {
+    Ok(RunManifestEntry {
+        id: row.get(0)?,
+        run_id: row.get(1)?,
+        job_id: row.get(2)?,
+        side: row.get(3)?,
+        action: row.get(4)?,
+        relative_path: row.get(5)?,
+        rename_from: row.get(6)?,
+        archive_path: row.get(7)?,
+        new_size: row.get::<_, Option<i64>>(8)?.map(|v| v as u64),
+        new_modified_ms: row.get(9)?,
+        new_hash: row.get(10)?,
+        undone: row.get::<_, i64>(11)? != 0,
+        source_root: row.get(12)?,
+        target_root: row.get(13)?,
+        target_marker_id: row.get(14)?,
+        prior_baseline_size: row.get::<_, Option<i64>>(15)?.map(|v| v as u64),
+        prior_baseline_modified_ms: row.get(16)?,
+        prior_baseline_hash: row.get(17)?,
+    })
 }
 
 fn map_conflict_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConflictRecord> {

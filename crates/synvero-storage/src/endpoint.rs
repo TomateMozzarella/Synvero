@@ -165,6 +165,27 @@ pub trait Endpoint: Send + Sync {
         Ok(bytes)
     }
 
+    /// Like `write_atomic_expected_size`, but atomically refuses to overwrite an already-existing
+    /// file (used for `AddOnly` so a file created after scan is never clobbered — N05).
+    fn write_new_exclusive(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
+        modified_ms: i64,
+        expected_size: Option<u64>,
+    ) -> Result<u64, StorageError> {
+        if self.stat_file(relative_path)?.is_some() {
+            return Err(StorageError::Io {
+                path: relative_path.to_string(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("Destination file '{relative_path}' already exists; AddOnly refuses to overwrite"),
+                ),
+            });
+        }
+        self.write_atomic_expected_size(relative_path, reader, modified_ms, expected_size)
+    }
+
     /// Preserves an existing file before overwriting according to `policy`.
     fn archive_before_overwrite(
         &self,

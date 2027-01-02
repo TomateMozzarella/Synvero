@@ -159,7 +159,7 @@ pub fn build_plan(
         source.len(),
     );
 
-    let fingerprint = compute_plan_fingerprint_for_job(job, &items);
+    let fingerprint = compute_plan_fingerprint_for_job(job, &items, source, target);
 
     SyncPlan {
         job_id: job.id.clone(),
@@ -172,9 +172,14 @@ pub fn build_plan(
     }
 }
 
-/// R04 / P0-06: Deterministic BLAKE3 fingerprint of a planned action list bound to endpoint
-/// identities (paths + markers), sync mode, comparison method, and deletion policy.
-pub fn compute_plan_fingerprint_for_job(job: &JobConfig, items: &[PlanItem]) -> String {
+/// R04 / N04 / P0-06: Deterministic BLAKE3 fingerprint of a planned action list bound to endpoint
+/// identities (paths + markers), sync mode, comparison method, deletion policy, and content hashes.
+pub fn compute_plan_fingerprint_for_job(
+    job: &JobConfig,
+    items: &[PlanItem],
+    source: &BTreeMap<String, FileEntry>,
+    target: &BTreeMap<String, FileEntry>,
+) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(job.id.as_bytes());
     hasher.update(b"\0");
@@ -211,10 +216,23 @@ pub fn compute_plan_fingerprint_for_job(job: &JobConfig, items: &[PlanItem]) -> 
         hasher.update(b"|");
         hasher.update(format!("{:?}", item.action).as_bytes());
         hasher.update(b"|");
+        let src_hash = source
+            .get(&item.relative_path)
+            .and_then(|e| e.hash.as_deref())
+            .unwrap_or("");
+        let dst_hash = target
+            .get(&item.relative_path)
+            .and_then(|e| e.hash.as_deref())
+            .unwrap_or("");
         hasher.update(
             format!(
-                "{:?}|{:?}|{:?}|{:?}\n",
-                item.source_size, item.target_size, item.source_modified_ms, item.target_modified_ms
+                "{:?}|{:?}|{:?}|{:?}|{}|{}\n",
+                item.source_size,
+                item.target_size,
+                item.source_modified_ms,
+                item.target_modified_ms,
+                src_hash,
+                dst_hash
             )
             .as_bytes(),
         );

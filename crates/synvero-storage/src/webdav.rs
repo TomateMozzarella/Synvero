@@ -148,18 +148,48 @@ impl WebDavEndpoint {
         })?;
 
         let parsed = parse_propfind_responses(&xml).map_err(|msg| StorageError::Io {
-            path: url,
+            path: url.clone(),
             source: io::Error::other(msg),
         })?;
 
         let base_path = url_path_only(&self.base_url);
+        let base_trimmed = base_path.trim_matches('/');
+        let expected_self = if rel_dir.is_empty() {
+            base_trimmed.to_string()
+        } else if base_trimmed.is_empty() {
+            rel_dir.trim_matches('/').to_string()
+        } else {
+            format!("{base_trimmed}/{}", rel_dir.trim_matches('/'))
+        };
+        let mut saw_self = false;
+
         for item in parsed {
-            let decoded_href = pct_decode(&item.href);
-            let rel_raw = decoded_href
-                .strip_prefix(&base_path)
-                .unwrap_or(&decoded_href)
-                .trim_matches('/');
-            if rel_raw.is_empty() || rel_raw == rel_dir {
+            let href_path = url_path_only(&item.href);
+            let decoded_href = pct_decode(&href_path);
+            let trimmed_href = decoded_href.trim_matches('/');
+
+            // N19: Reject any PROPFIND href that does not lie inside our endpoint base path.
+            let rel_raw = if base_trimmed.is_empty() {
+                trimmed_href
+            } else if trimmed_href == base_trimmed {
+                ""
+            } else if let Some(rest) = trimmed_href.strip_prefix(&format!("{base_trimmed}/")) {
+                rest
+            } else {
+                return Err(StorageError::Io {
+                    path: url,
+                    source: io::Error::other(format!(
+                        "WebDAV PROPFIND returned href '{}' outside requested base '{}'",
+                        item.href, base_path
+                    )),
+                });
+            };
+
+            if trimmed_href == expected_self || rel_raw == rel_dir {
+                saw_self = true;
+                continue;
+            }
+            if rel_raw.is_empty() {
                 continue;
             }
             let normalized = match normalize_relative_path(rel_raw) {
@@ -193,6 +223,16 @@ impl WebDavEndpoint {
                     },
                 );
             }
+        }
+        // N18: Per RFC 4918 §9.1, a valid Depth: 1 PROPFIND must include the requested collection
+        // itself; an empty <multistatus/> without self-entry cannot prove an empty directory.
+        if !saw_self {
+            return Err(StorageError::Io {
+                path: url,
+                source: io::Error::other(format!(
+                    "Incomplete WebDAV PROPFIND response: missing entry for requested collection '/{expected_self}'"
+                )),
+            });
         }
         Ok(())
     }
@@ -717,13 +757,19 @@ fn extract_basic_auth(url: &str, secret_password: Option<&str>) -> (String, Opti
 }
 
 fn url_path_only(url: &str) -> String {
-    if let Some(idx) = url.find("://") {
-        let rest = &url[idx + 3..];
+    let without_frag = url.split('#').next().unwrap_or(url);
+    let without_query = without_frag.split('?').next().unwrap_or(without_frag);
+    if let Some(idx) = without_query.find("://") {
+        let rest = &without_query[idx + 3..];
         if let Some(slash) = rest.find('/') {
             return rest[slash..].to_string();
         }
+        return "/".to_string();
     }
-    "/".to_string()
+    if without_query.starts_with('/') {
+        return without_query.to_string();
+    }
+    format!("/{without_query}")
 }
 
 fn pct_encode_segment(seg: &str) -> String {

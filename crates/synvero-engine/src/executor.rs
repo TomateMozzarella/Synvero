@@ -74,7 +74,7 @@ fn ensure_ready(side: &'static str, status: ProbeStatus) -> Result<(), EngineErr
     }
 }
 
-fn compute_endpoint_blake3(ep: &dyn Endpoint, relative_path: &str) -> Option<String> {
+pub(crate) fn compute_endpoint_blake3(ep: &dyn Endpoint, relative_path: &str) -> Option<String> {
     let (mut reader, _) = ep.open_read(relative_path).ok()?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = [0u8; 64 * 1024];
@@ -223,7 +223,19 @@ fn plan_with_endpoints_internal(
         );
     }
 
-    let baseline = db.load_baseline(&job.id)?;
+    // N11: Compare resolved (macro-expanded + canonicalized) endpoint roots against the last
+    // persisted state so a dynamic target macro switch (e.g. %VAR% from B to C) never applies
+    // B's baseline to C and never deletes source originals in TwoWay mode.
+    let resolved_src = synvero_storage::resolve_endpoint_identity(&job.source.path);
+    let resolved_dst = synvero_storage::resolve_endpoint_identity(&job.target.path);
+    let root_changed = db
+        .get_job_endpoint_state(&job.id)?
+        .is_some_and(|(prev_s, prev_d)| prev_s != resolved_src || prev_d != resolved_dst);
+    let baseline = if root_changed {
+        BTreeMap::new()
+    } else {
+        db.load_baseline(&job.id)?
+    };
     let plan = build_plan(job, &source_entries, &target_entries, &baseline);
     Ok(PlanContext {
         plan,
@@ -481,6 +493,14 @@ fn execute_with_endpoints_inner(
         );
     }
 
+    let record_run_for_scope = |record: &RunRecord| {
+        if let Some(pid) = parent_run_id {
+            let _ = db.record_sub_run(record, pid);
+        } else {
+            let _ = db.record_run(record);
+        }
+    };
+
     if plan.safety.blocked && !allow_guarded_deletions {
         let record = RunRecord {
             id: run_id,
@@ -497,7 +517,7 @@ fn execute_with_endpoints_inner(
             error_count: 0,
             message: Some(plan.safety.reasons.join(" ")),
         };
-        let _ = db.record_run(&record);
+        record_run_for_scope(&record);
         return Err(EngineError::BlockedBySafety(plan.safety));
     }
 
@@ -529,7 +549,7 @@ fn execute_with_endpoints_inner(
             error_count: 1,
             message: Some(err.to_string()),
         };
-        let _ = db.record_run(&record);
+        record_run_for_scope(&record);
         return Err(err);
     }
     let source_needs_policy = plan.items.iter().any(|i| {
@@ -558,7 +578,7 @@ fn execute_with_endpoints_inner(
             error_count: 1,
             message: Some(err.to_string()),
         };
-        let _ = db.record_run(&record);
+        record_run_for_scope(&record);
         return Err(err);
     }
 
@@ -609,13 +629,24 @@ fn execute_with_endpoints_inner(
                             error_count: 1,
                             message: Some(err.to_string()),
                         };
-                        let _ = db.record_run(&record);
+                        record_run_for_scope(&record);
                         return Err(err);
                     }
                 }
             }
         }
     }
+
+    // N11: Persist resolved source/target roots for this job (clearing stale baseline if roots switched).
+    let resolved_src = synvero_storage::resolve_endpoint_identity(&job.source.path);
+    let resolved_dst = synvero_storage::resolve_endpoint_identity(&job.target.path);
+    if db
+        .get_job_endpoint_state(&job.id)?
+        .is_some_and(|(ps, pd)| ps != resolved_src || pd != resolved_dst)
+    {
+        db.clear_job_baseline(&job.id)?;
+    }
+    db.set_job_endpoint_state(&job.id, &resolved_src, &resolved_dst)?;
 
     let total_files = plan.items.len() as u32;
     let total_bytes = plan.summary.bytes_to_transfer;
@@ -862,9 +893,11 @@ fn record_manifest_entry(
     archive_path: Option<String>,
     new_size: Option<u64>,
     new_modified_ms: Option<i64>,
+    new_hash: Option<String>,
     prior_baseline: Option<&BaselineEntry>,
 ) {
     let entry = synvero_state::RunManifestEntry {
+        id: 0,
         run_id: run_id.to_string(),
         job_id: job.id.clone(),
         side: side.to_string(),
@@ -874,8 +907,10 @@ fn record_manifest_entry(
         archive_path,
         new_size,
         new_modified_ms,
-        source_root: job.source.path.clone(),
-        target_root: job.target.path.clone(),
+        new_hash,
+        undone: false,
+        source_root: synvero_storage::resolve_endpoint_identity(&job.source.path),
+        target_root: synvero_storage::resolve_endpoint_identity(&job.target.path),
         target_marker_id: job.target.expected_marker_id.clone(),
         prior_baseline_size: prior_baseline.map(|b| b.size),
         prior_baseline_modified_ms: prior_baseline.map(|b| b.modified_ms),
@@ -940,6 +975,7 @@ fn execute_single_item(
                         archived_rel,
                         Some(file_size),
                         Some(modified_ms),
+                        hash.clone(),
                         prior_bl,
                     );
                     if let Err(err) = db.upsert_baseline_entry(
@@ -1005,6 +1041,7 @@ fn execute_single_item(
                         archived_rel,
                         None,
                         None,
+                        None,
                         prior_bl,
                     );
                     if let Err(err) = db.delete_baseline_entry(&job.id, &item.relative_path) {
@@ -1059,6 +1096,7 @@ fn execute_single_item(
                         archived_rel,
                         Some(file_size),
                         Some(modified_ms),
+                        hash.clone(),
                         prior_bl,
                     );
                     if let Err(err) = db.upsert_baseline_entry(
@@ -1098,6 +1136,7 @@ fn execute_single_item(
                 let op = || target_ep.rename_file(from, &item.relative_path);
                 match run_with_retry(&job.transfer, cancel_flag, op) {
                     Ok(()) => {
+                        let hash = compute_endpoint_blake3(source_ep, &item.relative_path);
                         record_manifest_entry(
                             db,
                             counters,
@@ -1110,9 +1149,9 @@ fn execute_single_item(
                             None,
                             item.source_size,
                             item.source_modified_ms,
+                            hash.clone(),
                             initial_baseline.get(from),
                         );
-                        let hash = compute_endpoint_blake3(source_ep, &item.relative_path);
                         if let Err(err) = db.delete_baseline_entry(&job.id, from) {
                             counters.lock().unwrap().errors.push(RunErrorItem {
                                 relative_path: item.relative_path.clone(),
@@ -1176,6 +1215,7 @@ fn execute_single_item(
                         &item.relative_path,
                         None,
                         archived_rel,
+                        None,
                         None,
                         None,
                         prior_bl,
@@ -1372,6 +1412,7 @@ pub(crate) fn copy_between_to_path_verified(
     src_relative_path: &str,
     dst_relative_path: &str,
     expected_size: Option<u64>,
+    exclusive_new: bool,
     limiter: Option<Arc<BandwidthLimiter>>,
     cancel_flag: Option<Arc<AtomicBool>>,
 ) -> Result<(u64, i64, String), StorageError> {
@@ -1382,12 +1423,16 @@ pub(crate) fn copy_between_to_path_verified(
     };
     let throttled = ThrottledReader::new(cancellable, limiter);
     let mut hashing = HashingReader::new(throttled);
-    let bytes = to.write_atomic_expected_size(
-        dst_relative_path,
-        &mut hashing,
-        modified_ms,
-        expected_size,
-    )?;
+    let bytes = if exclusive_new {
+        to.write_new_exclusive(dst_relative_path, &mut hashing, modified_ms, expected_size)?
+    } else {
+        to.write_atomic_expected_size(
+            dst_relative_path,
+            &mut hashing,
+            modified_ms,
+            expected_size,
+        )?
+    };
     let hash_hex = hashing.finalize_hex();
     Ok((bytes, modified_ms, hash_hex))
 }
@@ -1406,6 +1451,7 @@ pub(crate) fn copy_between_to_path_cancellable(
         src_relative_path,
         dst_relative_path,
         None,
+        false,
         limiter,
         cancel_flag,
     )
@@ -1524,14 +1570,16 @@ fn transfer_file_with_options(
         }
     }
 
-    // R06: Pass expected_size so write_atomic_expected_size validates staged bytes BEFORE
-    // replacing the live destination file (leaving the intact target untouched on mismatch).
+    // R06 & N05: Pass expected_size so staged bytes are verified BEFORE publish, and use
+    // write_new_exclusive for AddOnly so a file created after scan is NEVER overwritten.
+    let exclusive_new = !is_update && job.mode == synvero_core::SyncMode::AddOnly;
     let (bytes, modified_ms, hash_hex) = copy_between_to_path_verified(
         from,
         to,
         relative_path,
         relative_path,
         expected_size,
+        exclusive_new,
         limiter,
         cancel_flag,
     )?;

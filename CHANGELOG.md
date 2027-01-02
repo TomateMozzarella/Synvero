@@ -2,6 +2,24 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.21] - 2027-01-02
+
+### Unified Job Operation Pipeline & Data-Safety Hardening (`N01`–`N19`)
+- **Unified Preview / Execute / Undo / Restore / Conflict Architecture:** Consolidated fan-out validation (`validate_job_fanout`), canonical endpoint locking (`collect_job_lock_paths`), uniform marker & readiness probing (`probe_endpoint_ready`), extra-target job-ID generation (`extra_target_job_id`), and atomic verified transfers (`executor::copy_between_to_path`) into one shared pipeline in `SynveroService`. Version restore now operates directly on the resolved `Endpoint` (supporting path macros, `symlink_policy`, and remote backends identically to Sync and Undo) instead of bypassing it via raw local paths.
+- **Content-Hash Protection in Undo & Preview (`N01`, `N04`):** `run_manifest` now records post-run BLAKE3 hashes (`new_hash`) and `undo_last_run` verifies the live content hash before deleting or overwriting, preserving equal-length same-mtime user edits. `SyncPlan` fingerprints now include source & target BLAKE3 hashes so same-size/same-mtime edits invalidate previews in `ContentHash` mode.
+- **Resolved Endpoint Identity Across Macros (`N02`, `N11`):** Introduced `resolve_endpoint_identity` (macro expansion + canonicalization) and SQLite `job_endpoint_state`. Both Two-Way baseline matching and Undo root validation now bind to the **resolved** physical path, preventing macro/env-var target switches from deleting source originals or undoing files on the wrong directory.
+- **Complete Extra-Target Preview, Execution Verification & Undo (`N03`, `N07`, `N08`, `N10`):**
+  - `preview_job` now merges every extra target's planned items, summary counts, and safety warnings into the returned `SyncPlan` (no hidden extra-target deletions).
+  - `execute_job_verified` retains per-target verified fingerprints so late edits on an extra target during primary execution abort with `PlanChanged` before mutating or deleting files.
+  - `undo_last_run` loads and replays manifests across the primary run and all extra-target sub-runs under canonical locks.
+  - Safety-blocked and error-path extra-target sub-runs are consistently recorded via `record_sub_run` so `get_statistics` never counts them as independent runs.
+- **Atomic Exclusive Creation for Add-Only Mode (`N05`):** Added `Endpoint::write_new_exclusive` (atomic `hard_link` on Unix, `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows) so `AddOnly` never overwrites a file created after the initial scan.
+- **Idempotent & Manual-Deletion-Safe Undo (`N09`, `N13`):** `undo_last_run` now detects when a file created/updated by the run was manually deleted afterwards (reporting a conflict instead of silently restoring over a user deletion) and immediately marks each undone manifest entry (`undone = 1`) so retrying a partial Undo never repeats already-completed deletions.
+- **Archive-Before-Restore (`N14`):** `restore_archived_version` now archives any existing target file into `.synvero-versions/` before restoring an older version, preserving newer local edits.
+- **Pre-Marker Validation & Explicit TOML Sections (`N06`, `N12`):** `upsert_job` validates the candidate `AppConfig` **before** writing `.synvero-target` on disk; `import_config_scoped` checks explicit presence of `jobs` / `preferences` keys in raw TOML so metadata-only configs (`schema_version = 1`) never wipe existing jobs.
+- **Strict WebDAV PROPFIND Validation (`N18`, `N19`):** `propfind_recursive` now requires the requested collection's self-entry (`saw_self`) per RFC 4918 §9.1 (preventing partial/empty responses from looking like an empty tree) and strictly rejects any `<href>` outside the configured endpoint base path.
+- **Permanent 0.9.20 Review Test Suite:** Integrated all 19 new regression tests (`review_020.rs` & `review_dav020.rs`) permanently into `cargo test --workspace`.
+
 ## [0.9.20] - 2026-12-31
 
 ### Critical Data-Safety & Verification Hardening (`R01`–`R14`)

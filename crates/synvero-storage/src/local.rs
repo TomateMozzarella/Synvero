@@ -206,6 +206,65 @@ impl LocalEndpoint {
 
         Ok((version_dir, stem.to_string(), ext.map(str::to_string), archived_rel))
     }
+
+    fn write_staged_internal(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
+        modified_ms: i64,
+        expected_size: Option<u64>,
+        allow_overwrite: bool,
+    ) -> Result<u64, StorageError> {
+        let target_path = self.resolve_relative(relative_path)?;
+        let parent = target_path.parent().unwrap_or(&self.root);
+        // P1-02: Verify existing ancestor chain stays inside endpoint root before creating subdirs.
+        self.ensure_path_within_root(parent)?;
+        fs::create_dir_all(parent).map_err(|source| StorageError::Io {
+            path: parent.display().to_string(),
+            source,
+        })?;
+        self.ensure_path_within_root(parent)?;
+
+        let temp_name = format!("{TEMP_FILE_PREFIX}{}", Uuid::new_v4());
+        let temp_path = parent.join(temp_name);
+
+        let copy_res = (|| -> io::Result<u64> {
+            let file = File::create(&temp_path)?;
+            let mut writer = BufWriter::new(file);
+            let bytes = io::copy(reader, &mut writer)?;
+            writer.flush()?;
+            let inner = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
+            inner.sync_all()?;
+            // R06: Validate staged byte count BEFORE replacing the live destination file.
+            if let Some(exp) = expected_size {
+                if bytes != exp {
+                    return Err(io::Error::other(format!(
+                        "Source file '{relative_path}' changed size during transfer (expected {exp} bytes, staged {bytes} bytes); aborting before publish"
+                    )));
+                }
+            }
+            inner.set_modified(ms_to_system_time(modified_ms))?;
+            drop(inner);
+
+            if allow_overwrite {
+                replace_file(&temp_path, &target_path)?;
+            } else {
+                publish_file_exclusive(&temp_path, &target_path)?;
+            }
+            Ok(bytes)
+        })();
+
+        match copy_res {
+            Ok(bytes) => Ok(bytes),
+            Err(source) => {
+                let _ = fs::remove_file(&temp_path);
+                Err(StorageError::Io {
+                    path: target_path.display().to_string(),
+                    source,
+                })
+            }
+        }
+    }
 }
 
 impl Endpoint for LocalEndpoint {
@@ -470,51 +529,17 @@ impl Endpoint for LocalEndpoint {
         modified_ms: i64,
         expected_size: Option<u64>,
     ) -> Result<u64, StorageError> {
-        let target_path = self.resolve_relative(relative_path)?;
-        let parent = target_path.parent().unwrap_or(&self.root);
-        // P1-02: Verify existing ancestor chain stays inside endpoint root before creating subdirs.
-        self.ensure_path_within_root(parent)?;
-        fs::create_dir_all(parent).map_err(|source| StorageError::Io {
-            path: parent.display().to_string(),
-            source,
-        })?;
-        self.ensure_path_within_root(parent)?;
+        self.write_staged_internal(relative_path, reader, modified_ms, expected_size, true)
+    }
 
-        let temp_name = format!("{TEMP_FILE_PREFIX}{}", Uuid::new_v4());
-        let temp_path = parent.join(temp_name);
-
-        let copy_res = (|| -> io::Result<u64> {
-            let file = File::create(&temp_path)?;
-            let mut writer = BufWriter::new(file);
-            let bytes = io::copy(reader, &mut writer)?;
-            writer.flush()?;
-            let inner = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
-            inner.sync_all()?;
-            // R06: Validate staged byte count BEFORE replacing the live destination file.
-            if let Some(exp) = expected_size {
-                if bytes != exp {
-                    return Err(io::Error::other(format!(
-                        "Source file '{relative_path}' changed size during transfer (expected {exp} bytes, staged {bytes} bytes); aborting before publish"
-                    )));
-                }
-            }
-            inner.set_modified(ms_to_system_time(modified_ms))?;
-            drop(inner);
-
-            replace_file(&temp_path, &target_path)?;
-            Ok(bytes)
-        })();
-
-        match copy_res {
-            Ok(bytes) => Ok(bytes),
-            Err(source) => {
-                let _ = fs::remove_file(&temp_path);
-                Err(StorageError::Io {
-                    path: target_path.display().to_string(),
-                    source,
-                })
-            }
-        }
+    fn write_new_exclusive(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
+        modified_ms: i64,
+        expected_size: Option<u64>,
+    ) -> Result<u64, StorageError> {
+        self.write_staged_internal(relative_path, reader, modified_ms, expected_size, false)
     }
 
     fn archive_before_overwrite(
@@ -978,6 +1003,45 @@ fn replace_file(temp_path: &Path, target_path: &Path) -> io::Result<()> {
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
         )
     };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// N05: Atomically publishes `temp_path` to `target_path` ONLY if `target_path` does not exist.
+/// Returns `ErrorKind::AlreadyExists` without touching an existing destination file.
+#[cfg(not(windows))]
+fn publish_file_exclusive(temp_path: &Path, target_path: &Path) -> io::Result<()> {
+    fs::hard_link(temp_path, target_path)?;
+    let _ = fs::remove_file(temp_path);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn publish_file_exclusive(temp_path: &Path, target_path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            lpExistingFileName: *const u16,
+            lpNewFileName: *const u16,
+            dwFlags: u32,
+        ) -> i32;
+    }
+    let from_w: Vec<u16> = temp_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let to_w: Vec<u16> = target_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let ok = unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), MOVEFILE_WRITE_THROUGH) };
     if ok != 0 {
         Ok(())
     } else {
