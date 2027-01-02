@@ -172,8 +172,25 @@ pub fn build_plan(
     }
 }
 
-/// R04 / N04 / P0-06: Deterministic BLAKE3 fingerprint of a planned action list bound to endpoint
-/// identities (paths + markers), sync mode, comparison method, deletion policy, and content hashes.
+fn resolve_fingerprint_path(raw: &str) -> String {
+    let expanded = crate::expand_path_macros(raw.trim());
+    let lower = expanded.to_ascii_lowercase();
+    if lower.starts_with("sftp://")
+        || lower.starts_with("webdav://")
+        || lower.starts_with("webdavs://")
+        || lower.starts_with("http://")
+        || lower.starts_with("https://")
+    {
+        return expanded;
+    }
+    std::fs::canonicalize(&expanded)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or(expanded)
+}
+
+/// R04 / N04 / V02 / P0-06: Deterministic BLAKE3 fingerprint of a planned action list bound to
+/// resolved endpoint identities (expanded/canonicalized paths + markers), sync mode, comparison
+/// method, deletion policy, and content hashes.
 pub fn compute_plan_fingerprint_for_job(
     job: &JobConfig,
     items: &[PlanItem],
@@ -185,13 +202,13 @@ pub fn compute_plan_fingerprint_for_job(
     hasher.update(b"\0");
     hasher.update(format!("{:?}", job.mode).as_bytes());
     hasher.update(b"\0");
-    hasher.update(job.source.path.trim().as_bytes());
+    hasher.update(resolve_fingerprint_path(&job.source.path).as_bytes());
     hasher.update(b"\0");
     if let Some(m) = &job.source.expected_marker_id {
         hasher.update(m.as_bytes());
     }
     hasher.update(b"\0");
-    hasher.update(job.target.path.trim().as_bytes());
+    hasher.update(resolve_fingerprint_path(&job.target.path).as_bytes());
     hasher.update(b"\0");
     if let Some(m) = &job.target.expected_marker_id {
         hasher.update(m.as_bytes());

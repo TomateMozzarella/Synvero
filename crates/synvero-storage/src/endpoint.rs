@@ -210,6 +210,25 @@ pub trait Endpoint: Send + Sync {
     /// Renames or moves a file in place within this endpoint.
     fn rename_file(&self, from_relative: &str, to_relative: &str) -> Result<(), StorageError>;
 
+    /// Atomically renames a file without replacing an existing destination (V04).
+    /// Fails with `AlreadyExists` if `to_relative` already exists.
+    fn rename_file_exclusive(
+        &self,
+        from_relative: &str,
+        to_relative: &str,
+    ) -> Result<(), StorageError> {
+        if self.stat_file(to_relative)?.is_some() {
+            return Err(StorageError::Io {
+                path: to_relative.to_string(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("Destination '{to_relative}' already exists; refusing to overwrite during rename"),
+                ),
+            });
+        }
+        self.rename_file(from_relative, to_relative)
+    }
+
     /// Returns available free space in bytes on the target filesystem if supported.
     fn available_space_bytes(&self) -> Option<u64> {
         None

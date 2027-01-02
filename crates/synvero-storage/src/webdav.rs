@@ -153,7 +153,8 @@ impl WebDavEndpoint {
         })?;
 
         let base_path = url_path_only(&self.base_url);
-        let base_trimmed = base_path.trim_matches('/');
+        let decoded_base = pct_decode(&base_path);
+        let base_trimmed = decoded_base.trim_matches('/');
         let expected_self = if rel_dir.is_empty() {
             base_trimmed.to_string()
         } else if base_trimmed.is_empty() {
@@ -168,7 +169,8 @@ impl WebDavEndpoint {
             let decoded_href = pct_decode(&href_path);
             let trimmed_href = decoded_href.trim_matches('/');
 
-            // N19: Reject any PROPFIND href that does not lie inside our endpoint base path.
+            // N19 & V11: Reject any PROPFIND href that does not lie inside our endpoint base path
+            // (using symmetric segment decoding for both base_url and response href).
             let rel_raw = if base_trimmed.is_empty() {
                 trimmed_href
             } else if trimmed_href == base_trimmed {
@@ -186,6 +188,17 @@ impl WebDavEndpoint {
             };
 
             if trimmed_href == expected_self || rel_raw == rel_dir {
+                // V12: The requested directory's self-entry MUST be a collection; a regular file
+                // must never be mistaken for an empty directory.
+                if !item.is_collection {
+                    return Err(StorageError::Io {
+                        path: url,
+                        source: io::Error::other(format!(
+                            "WebDAV PROPFIND self entry '{}' is not a collection",
+                            item.href
+                        )),
+                    });
+                }
                 saw_self = true;
                 continue;
             }
@@ -235,6 +248,94 @@ impl WebDavEndpoint {
             });
         }
         Ok(())
+    }
+
+    fn write_staged_dav(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
+        expected_size: Option<u64>,
+        allow_overwrite: bool,
+    ) -> Result<u64, StorageError> {
+        self.ensure_parent_dirs(relative_path)?;
+        let url = self.url_for(relative_path)?;
+
+        // P1-13 & V13: Stream upload into a unique sibling temp resource with bounded memory,
+        // then atomically publish via WebDAV MOVE (`Overwrite: T` for updates, `Overwrite: F` for exclusive creates).
+        let temp_rel = match relative_path.rsplit_once('/') {
+            Some((dir, _)) => format!("{dir}/.synvero.tmp.{}", uuid::Uuid::new_v4()),
+            None => format!(".synvero.tmp.{}", uuid::Uuid::new_v4()),
+        };
+        let temp_url = self.url_for(&temp_rel)?;
+
+        struct CountingReader<'a> {
+            inner: &'a mut dyn Read,
+            bytes: u64,
+        }
+        impl Read for CountingReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                self.bytes += n as u64;
+                Ok(n)
+            }
+        }
+
+        let mut counting = CountingReader {
+            inner: reader,
+            bytes: 0,
+        };
+        let put_res = self
+            .req("PUT", &temp_url)
+            .set("Content-Type", "application/octet-stream")
+            .send(&mut counting);
+        let written = counting.bytes;
+
+        if let Err(e) = put_res {
+            let _ = self.req("DELETE", &temp_url).call();
+            return Err(StorageError::Io {
+                path: url,
+                source: io::Error::other(e.to_string()),
+            });
+        }
+
+        // R06: Verify staged byte count against expected_size BEFORE MOVE.
+        if let Some(exp) = expected_size {
+            if written != exp {
+                let _ = self.req("DELETE", &temp_url).call();
+                return Err(StorageError::Io {
+                    path: url,
+                    source: io::Error::other(format!(
+                        "WebDAV upload size mismatch (expected {exp} bytes, staged {written} bytes); aborting before MOVE"
+                    )),
+                });
+            }
+        }
+
+        let overwrite_hdr = if allow_overwrite { "T" } else { "F" };
+        let move_res = self
+            .req("MOVE", &temp_url)
+            .set("Destination", &url)
+            .set("Overwrite", overwrite_hdr)
+            .call();
+        if let Err(e) = move_res {
+            let _ = self.req("DELETE", &temp_url).call();
+            if !allow_overwrite {
+                if let ureq::Error::Status(412, _) = e {
+                    return Err(StorageError::Io {
+                        path: url,
+                        source: io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            format!("Destination '{relative_path}' already exists on WebDAV server (HTTP 412)"),
+                        ),
+                    });
+                }
+            }
+            return Err(StorageError::Io {
+                path: url,
+                source: io::Error::other(format!("WebDAV atomic MOVE failed: {e}")),
+            });
+        }
+        Ok(written)
     }
 }
 
@@ -345,73 +446,19 @@ impl Endpoint for WebDavEndpoint {
         _modified_ms: i64,
         expected_size: Option<u64>,
     ) -> Result<u64, StorageError> {
-        self.ensure_parent_dirs(relative_path)?;
-        let url = self.url_for(relative_path)?;
+        self.write_staged_dav(relative_path, reader, expected_size, true)
+    }
 
-        // P1-13: Stream upload into a unique sibling temp resource with bounded memory,
-        // then atomically publish via WebDAV MOVE (Overwrite: T).
-        let temp_rel = match relative_path.rsplit_once('/') {
-            Some((dir, _)) => format!("{dir}/.synvero.tmp.{}", uuid::Uuid::new_v4()),
-            None => format!(".synvero.tmp.{}", uuid::Uuid::new_v4()),
-        };
-        let temp_url = self.url_for(&temp_rel)?;
-
-        struct CountingReader<'a> {
-            inner: &'a mut dyn Read,
-            bytes: u64,
-        }
-        impl Read for CountingReader<'_> {
-            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                let n = self.inner.read(buf)?;
-                self.bytes += n as u64;
-                Ok(n)
-            }
-        }
-
-        let mut counting = CountingReader {
-            inner: reader,
-            bytes: 0,
-        };
-        let put_res = self
-            .req("PUT", &temp_url)
-            .set("Content-Type", "application/octet-stream")
-            .send(&mut counting);
-        let written = counting.bytes;
-
-        if let Err(e) = put_res {
-            let _ = self.req("DELETE", &temp_url).call();
-            return Err(StorageError::Io {
-                path: url,
-                source: io::Error::other(e.to_string()),
-            });
-        }
-
-        // R06: Verify staged byte count against expected_size BEFORE MOVE.
-        if let Some(exp) = expected_size {
-            if written != exp {
-                let _ = self.req("DELETE", &temp_url).call();
-                return Err(StorageError::Io {
-                    path: url,
-                    source: io::Error::other(format!(
-                        "WebDAV upload size mismatch (expected {exp} bytes, staged {written} bytes); aborting before MOVE"
-                    )),
-                });
-            }
-        }
-
-        let move_res = self
-            .req("MOVE", &temp_url)
-            .set("Destination", &url)
-            .set("Overwrite", "T")
-            .call();
-        if let Err(e) = move_res {
-            let _ = self.req("DELETE", &temp_url).call();
-            return Err(StorageError::Io {
-                path: url,
-                source: io::Error::other(format!("WebDAV atomic MOVE failed: {e}")),
-            });
-        }
-        Ok(written)
+    fn write_new_exclusive(
+        &self,
+        relative_path: &str,
+        reader: &mut dyn Read,
+        _modified_ms: i64,
+        expected_size: Option<u64>,
+    ) -> Result<u64, StorageError> {
+        // V13: Publish with `Overwrite: F` so the WebDAV server atomically rejects collisions
+        // (HTTP 412 Precondition Failed) instead of overwriting a file created after scan.
+        self.write_staged_dav(relative_path, reader, expected_size, false)
     }
 
     fn archive_before_overwrite(

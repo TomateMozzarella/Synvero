@@ -776,12 +776,16 @@ impl SynveroService {
                         extra_job.target = extra.clone();
                         let expected_extra_fp =
                             verified_extra_fps.get(&extra.path).map(String::as_str);
+                        // V06: Honor the user's deletion-guard confirmation for an extra target
+                        // ONLY when it is bound to a verified combined preview fingerprint.
+                        let allow_extra_guarded =
+                            allow_guarded_deletions && expected_extra_fp.is_some();
                         match crate::executor::execute_with_endpoints_sub_run(
                             &extra_job,
                             source_ep.as_ref(),
                             extra_ep.as_ref(),
                             &self.db,
-                            false,
+                            allow_extra_guarded,
                             skip_paths,
                             expected_extra_fp,
                             cancel_flag.clone(),
@@ -880,12 +884,15 @@ impl SynveroService {
         }
 
         for entry in &pending {
+            // V09: Bind manifest to BOTH resolved roots AND source_marker_id so switching a
+            // source medium/marker at the same path always refuses Undo.
             if entry.source_root.is_empty()
                 || entry.target_root.is_empty()
                 || entry.source_root != cur_src_resolved
+                || entry.source_marker_id != job.source.expected_marker_id
             {
                 return Err(EngineError::PlanChanged(
-                    "Job endpoints or target identity changed since this run; Undo refused to protect unrelated files.".into(),
+                    "Job endpoints or source/target identity changed since this run; Undo refused to protect unrelated files.".into(),
                 ));
             }
             if entry.job_id == job.id {
@@ -955,17 +962,10 @@ impl SynveroService {
 
             for entry in &pending {
                 let ep: &dyn synvero_storage::Endpoint = if entry.side == "source" {
-                    if !source_ep
-                        .probe(
-                            job.source.expected_marker_id.as_deref(),
-                            job.source.require_marker,
-                        )
-                        .is_ready()
+                    if let Err(err) =
+                        Self::probe_endpoint_ready(source_ep.as_ref(), &job.source, "source")
                     {
-                        undo_errors.push(format!(
-                            "{}: source endpoint unavailable",
-                            entry.relative_path
-                        ));
+                        undo_errors.push(format!("{}: {err}", entry.relative_path));
                         continue;
                     }
                     source_ep.as_ref()
@@ -1068,7 +1068,7 @@ impl SynveroService {
                                         entry.relative_path, orig
                                     ));
                                 }
-                                Ok(None) => match ep.rename_file(&entry.relative_path, orig) {
+                                Ok(None) => match ep.rename_file_exclusive(&entry.relative_path, orig) {
                                     Ok(()) => {
                                         let _ = self.db.mark_manifest_entry_undone(entry.id);
                                         let _ = self
@@ -1091,6 +1091,42 @@ impl SynveroService {
                     "update_target" | "update_source" | "delete_from_target"
                     | "delete_from_source" => {
                         if let Some(archive_rel) = entry.archive_path.as_deref() {
+                            // V10: Verify archived backup copy integrity (size + BLAKE3 hash)
+                            // BEFORE overwriting the intact live file.
+                            if let Some(exp_arch_sz) = entry.archive_size {
+                                match ep.stat_file(archive_rel) {
+                                    Ok(Some((live_arch_sz, _))) if live_arch_sz == exp_arch_sz => {}
+                                    Ok(Some((live_arch_sz, _))) => {
+                                        undo_errors.push(format!(
+                                            "{}: archived backup '{}' size mismatch (expected {}, got {}); refusing to overwrite live file",
+                                            entry.relative_path, archive_rel, exp_arch_sz, live_arch_sz
+                                        ));
+                                        continue;
+                                    }
+                                    Ok(None) => {
+                                        undo_errors.push(format!(
+                                            "{}: archived backup '{}' is missing; refusing to overwrite live file",
+                                            entry.relative_path, archive_rel
+                                        ));
+                                        continue;
+                                    }
+                                    Err(e) => {
+                                        undo_errors.push(format!("{}: archive check failed: {e}", entry.relative_path));
+                                        continue;
+                                    }
+                                }
+                            }
+                            if let Some(exp_arch_hash) = entry.archive_hash.as_deref() {
+                                let live_arch_hash =
+                                    crate::executor::compute_endpoint_blake3(ep, archive_rel);
+                                if live_arch_hash.as_deref() != Some(exp_arch_hash) {
+                                    undo_errors.push(format!(
+                                        "{}: archived backup '{}' failed BLAKE3 integrity check; refusing to overwrite live file",
+                                        entry.relative_path, archive_rel
+                                    ));
+                                    continue;
+                                }
+                            }
                             match crate::executor::copy_between_to_path(
                                 ep,
                                 ep,
@@ -1247,36 +1283,46 @@ impl SynveroService {
                 .map_err(synvero_storage::StorageError::InvalidPath)?;
         let full_archive_rel = format!("{folder}/{normalized_archived}");
 
-        // R07 & N14: Use the exact same canonical endpoint locking, target identity marker probe,
+        // R07, N14 & V01: Use the exact same canonical endpoint locking, target identity marker probe,
         // archive-before-overwrite protection, and atomic verified transfer pipeline as Sync & Undo.
         let lock_paths = Self::collect_job_lock_paths(&job, false, false);
         self.with_endpoint_locks(&lock_paths, || {
             let target_ep = crate::open_endpoint_resolved(&job.target.path, job.symlink_policy)?;
             Self::probe_endpoint_ready(target_ep.as_ref(), &job.target, "target")?;
 
-            // N14: Preserve any existing file at `original_relative_path` in the version archive
-            // before overwriting it so restoring an older version never discards newer local edits.
+            // V01: Read and verify the selected archived version BEFORE archiving/pruning the
+            // active target file so `max_versions = 1` (or `max_age_days`) can NEVER prune the
+            // very version being restored.
+            let (mut reader, archived_mtime) = target_ep.open_read(&full_archive_rel)?;
+            let mut archived_bytes = Vec::new();
+            std::io::Read::read_to_end(&mut reader, &mut archived_bytes).map_err(|source| {
+                synvero_storage::StorageError::Io {
+                    path: full_archive_rel.clone(),
+                    source,
+                }
+            })?;
+            drop(reader);
+
+            // N14 & V01: Preserve any existing file at `original_relative_path` in the version
+            // archive WITHOUT pruning (`max_versions = 0, max_age_days = 0`) so both the current
+            // content and the selected archived copy remain intact if the swap fails.
             if target_ep.stat_file(&normalized_original)?.is_some() {
-                let preserve_policy = match &job.deletion_policy {
-                    synvero_core::DeletionPolicy::Versioning { .. }
-                    | synvero_core::DeletionPolicy::StaggeredVersioning { .. } => {
-                        job.deletion_policy.clone()
-                    }
-                    _ => synvero_core::DeletionPolicy::Versioning {
-                        folder_name: folder.to_string(),
-                        max_versions: 0,
-                        max_age_days: 0,
-                    },
+                let non_pruning_policy = synvero_core::DeletionPolicy::Versioning {
+                    folder_name: folder.to_string(),
+                    max_versions: 0,
+                    max_age_days: 0,
                 };
-                target_ep.archive_before_overwrite(&normalized_original, &preserve_policy)?;
+                target_ep
+                    .archive_before_overwrite(&normalized_original, &non_pruning_policy)?;
             }
 
-            crate::executor::copy_between_to_path(
-                target_ep.as_ref(),
-                target_ep.as_ref(),
-                &full_archive_rel,
+            let expected_len = archived_bytes.len() as u64;
+            let mut cursor = std::io::Cursor::new(archived_bytes);
+            target_ep.write_atomic_expected_size(
                 &normalized_original,
-                None,
+                &mut cursor,
+                archived_mtime,
+                Some(expected_len),
             )?;
             Ok(())
         })

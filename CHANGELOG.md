@@ -2,6 +2,20 @@
 
 All notable changes to **Synvero** are documented in this file.
 
+## [0.9.22] - 2027-01-02
+
+### Data-Safety, Atomic Exclusivity & Archive Integrity Hardening (`V01`–`V14`)
+- **Non-Destructive Version Restore Under `max_versions = 1` (`V01`, `V08`):** `restore_archived_version` now reads and verifies the selected archived version **before** archiving the active file, and archives the active file with a non-pruning policy so `max_versions = 1` (or `max_age_days`) can never prune the version currently being restored.
+- **Expanded/Resolved Paths Bound into Preview Fingerprints (`V02`):** `compute_plan_fingerprint_for_job` now expands path macros (`%ENV%`, date tokens) and canonicalizes local paths, ensuring a macro redirect between preview and execution always aborts with `PlanChanged` before writing any file.
+- **Atomic Exclusive Creation Across All Sync Modes & Symlinks (`V03`):** Every brand-new file creation (`CopyToTarget` / `CopyToSource`, `!is_update`) across Two-Way, Update, Mirror, AddOnly, Restore, and Custom now uses `Endpoint::write_new_exclusive` (and checks non-existence before `CopyLink`), preventing late user files from ever being silently overwritten.
+- **Atomic No-Overwrite Renames (`V04`):** Added `Endpoint::rename_file_exclusive` (`publish_file_exclusive` on Local/SMB) and re-verified the old target entry (size, mtime, hash) before renaming so `RenameOnTarget` never clobbers a file created at the destination path after scan.
+- **Content-Hash Verification Before Destructive Deletes (`V05`):** `verify_live_unchanged` now checks the scanned BLAKE3 content hash before `DeleteFromTarget`, `DeleteFromSource`, and `RenameOnTarget`, protecting same-size/same-mtime edits in `ContentHash` mode.
+- **Consistent Extra-Target Deletion Guard Confirmation (`V06`):** `execute_job_verified` now honors `allow_guarded_deletions` for extra targets when bound to a verified combined preview fingerprint, preventing partial primary writes while extra targets remain blocked.
+- **Safe Legacy Pre-Upgrade Baseline Handling (`V07`):** Two-Way planning and execution now require positively confirmed `(resolved_source_root, resolved_target_root)` in `job_endpoint_state` before trusting existing baselines, ensuring pre-0.9.21 databases without endpoint bindings never trigger deletions on source originals.
+- **Source Marker Binding & Archive Integrity Checks in Undo (`V09`, `V10`):** `run_manifest` now persists `source_marker_id`, `archive_size`, and `archive_hash` (BLAKE3). `undo_last_run` refuses Undo if either source or target markers changed, and verifies archived backup size & BLAKE3 hash before replacing any live file.
+- **WebDAV Encoded Base Paths, Collection Self-Check & Exclusive MOVE (`V11`, `V12`, `V13`, `V14`):** `WebDavEndpoint::propfind_recursive` decodes `base_url` symmetrically with `<href>` (supporting spaces like `/team%20files/`), requires the self-entry to be a `collection` (rejecting regular files masquerading as empty directories), and `WebDavEndpoint::write_new_exclusive` publishes with `MOVE` + `Overwrite: F` (mapping HTTP 412 to `AlreadyExists`).
+- **Permanent 0.9.21 Review Test Suite:** Integrated all 14 new regression tests (`review_021.rs` & `review_dav021.rs`) permanently into `cargo test --workspace`.
+
 ## [0.9.21] - 2027-01-02
 
 ### Unified Job Operation Pipeline & Data-Safety Hardening (`N01`–`N19`)

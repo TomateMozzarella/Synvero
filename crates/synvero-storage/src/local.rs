@@ -620,6 +620,25 @@ impl Endpoint for LocalEndpoint {
         })
     }
 
+    fn rename_file_exclusive(
+        &self,
+        from_relative: &str,
+        to_relative: &str,
+    ) -> Result<(), StorageError> {
+        let from_path = self.resolve_relative(from_relative)?;
+        let to_path = self.resolve_relative(to_relative)?;
+        if let Some(parent) = to_path.parent() {
+            fs::create_dir_all(parent).map_err(|source| StorageError::Io {
+                path: parent.display().to_string(),
+                source,
+            })?;
+        }
+        publish_file_exclusive(&from_path, &to_path).map_err(|source| StorageError::Io {
+            path: format!("{} -> {}", from_path.display(), to_path.display()),
+            source,
+        })
+    }
+
     fn available_space_bytes(&self) -> Option<u64> {
         query_available_space_bytes(&self.root)
     }

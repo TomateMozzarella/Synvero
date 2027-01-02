@@ -18,12 +18,15 @@ pub struct RunManifestEntry {
     pub relative_path: String,
     pub rename_from: Option<String>,
     pub archive_path: Option<String>,
+    pub archive_size: Option<u64>,
+    pub archive_hash: Option<String>,
     pub new_size: Option<u64>,
     pub new_modified_ms: Option<i64>,
     pub new_hash: Option<String>,
     pub undone: bool,
     pub source_root: String,
     pub target_root: String,
+    pub source_marker_id: Option<String>,
     pub target_marker_id: Option<String>,
     pub prior_baseline_size: Option<u64>,
     pub prior_baseline_modified_ms: Option<i64>,
@@ -117,12 +120,15 @@ impl StateDb {
                 relative_path TEXT NOT NULL,
                 rename_from TEXT,
                 archive_path TEXT,
+                archive_size INTEGER,
+                archive_hash TEXT,
                 new_size INTEGER,
                 new_modified_ms INTEGER,
                 new_hash TEXT,
                 undone INTEGER NOT NULL DEFAULT 0,
                 source_root TEXT NOT NULL DEFAULT '',
                 target_root TEXT NOT NULL DEFAULT '',
+                source_marker_id TEXT,
                 target_marker_id TEXT,
                 prior_baseline_size INTEGER,
                 prior_baseline_modified_ms INTEGER,
@@ -149,6 +155,8 @@ impl StateDb {
         )?;
         // Idempotent additive column migrations for existing databases.
         let _ = conn.execute("ALTER TABLE run_history ADD COLUMN parent_run_id TEXT", []);
+        let _ = conn.execute("ALTER TABLE run_manifest ADD COLUMN archive_size INTEGER", []);
+        let _ = conn.execute("ALTER TABLE run_manifest ADD COLUMN archive_hash TEXT", []);
         let _ = conn.execute("ALTER TABLE run_manifest ADD COLUMN new_hash TEXT", []);
         let _ = conn.execute(
             "ALTER TABLE run_manifest ADD COLUMN undone INTEGER NOT NULL DEFAULT 0",
@@ -162,6 +170,7 @@ impl StateDb {
             "ALTER TABLE run_manifest ADD COLUMN target_root TEXT NOT NULL DEFAULT ''",
             [],
         );
+        let _ = conn.execute("ALTER TABLE run_manifest ADD COLUMN source_marker_id TEXT", []);
         let _ = conn.execute("ALTER TABLE run_manifest ADD COLUMN target_marker_id TEXT", []);
         let _ = conn.execute(
             "ALTER TABLE run_manifest ADD COLUMN prior_baseline_size INTEGER",
@@ -492,10 +501,10 @@ impl StateDb {
         conn.execute(
             r#"
             INSERT INTO run_manifest
-                (run_id, job_id, side, action, relative_path, rename_from, archive_path, new_size, new_modified_ms,
-                 new_hash, undone, source_root, target_root, target_marker_id,
+                (run_id, job_id, side, action, relative_path, rename_from, archive_path, archive_size, archive_hash,
+                 new_size, new_modified_ms, new_hash, undone, source_root, target_root, source_marker_id, target_marker_id,
                  prior_baseline_size, prior_baseline_modified_ms, prior_baseline_hash)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
             "#,
             params![
                 entry.run_id,
@@ -505,12 +514,15 @@ impl StateDb {
                 entry.relative_path,
                 entry.rename_from,
                 entry.archive_path,
+                entry.archive_size.map(|v| v as i64),
+                entry.archive_hash,
                 entry.new_size.map(|v| v as i64),
                 entry.new_modified_ms,
                 entry.new_hash,
                 if entry.undone { 1i64 } else { 0i64 },
                 entry.source_root,
                 entry.target_root,
+                entry.source_marker_id,
                 entry.target_marker_id,
                 entry.prior_baseline_size.map(|v| v as i64),
                 entry.prior_baseline_modified_ms,
@@ -524,8 +536,8 @@ impl StateDb {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, run_id, job_id, side, action, relative_path, rename_from, archive_path, new_size, new_modified_ms,
-                   new_hash, undone, source_root, target_root, target_marker_id,
+            SELECT id, run_id, job_id, side, action, relative_path, rename_from, archive_path, archive_size, archive_hash,
+                   new_size, new_modified_ms, new_hash, undone, source_root, target_root, source_marker_id, target_marker_id,
                    prior_baseline_size, prior_baseline_modified_ms, prior_baseline_hash
             FROM run_manifest
             WHERE run_id = ?1
@@ -548,8 +560,8 @@ impl StateDb {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, run_id, job_id, side, action, relative_path, rename_from, archive_path, new_size, new_modified_ms,
-                   new_hash, undone, source_root, target_root, target_marker_id,
+            SELECT id, run_id, job_id, side, action, relative_path, rename_from, archive_path, archive_size, archive_hash,
+                   new_size, new_modified_ms, new_hash, undone, source_root, target_root, source_marker_id, target_marker_id,
                    prior_baseline_size, prior_baseline_modified_ms, prior_baseline_hash
             FROM run_manifest
             WHERE run_id = ?1 OR run_id IN (SELECT id FROM run_history WHERE parent_run_id = ?1)
@@ -593,16 +605,19 @@ fn map_manifest_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunManifestEntr
         relative_path: row.get(5)?,
         rename_from: row.get(6)?,
         archive_path: row.get(7)?,
-        new_size: row.get::<_, Option<i64>>(8)?.map(|v| v as u64),
-        new_modified_ms: row.get(9)?,
-        new_hash: row.get(10)?,
-        undone: row.get::<_, i64>(11)? != 0,
-        source_root: row.get(12)?,
-        target_root: row.get(13)?,
-        target_marker_id: row.get(14)?,
-        prior_baseline_size: row.get::<_, Option<i64>>(15)?.map(|v| v as u64),
-        prior_baseline_modified_ms: row.get(16)?,
-        prior_baseline_hash: row.get(17)?,
+        archive_size: row.get::<_, Option<i64>>(8)?.map(|v| v as u64),
+        archive_hash: row.get(9)?,
+        new_size: row.get::<_, Option<i64>>(10)?.map(|v| v as u64),
+        new_modified_ms: row.get(11)?,
+        new_hash: row.get(12)?,
+        undone: row.get::<_, i64>(13)? != 0,
+        source_root: row.get(14)?,
+        target_root: row.get(15)?,
+        source_marker_id: row.get(16)?,
+        target_marker_id: row.get(17)?,
+        prior_baseline_size: row.get::<_, Option<i64>>(18)?.map(|v| v as u64),
+        prior_baseline_modified_ms: row.get(19)?,
+        prior_baseline_hash: row.get(20)?,
     })
 }
 

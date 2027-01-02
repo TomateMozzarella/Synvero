@@ -223,18 +223,19 @@ fn plan_with_endpoints_internal(
         );
     }
 
-    // N11: Compare resolved (macro-expanded + canonicalized) endpoint roots against the last
-    // persisted state so a dynamic target macro switch (e.g. %VAR% from B to C) never applies
-    // B's baseline to C and never deletes source originals in TwoWay mode.
+    // N11 & V07: Only trust an existing baseline when BOTH resolved source & target roots are
+    // positively confirmed in `job_endpoint_state`. A legacy pre-0.9.21 baseline without an
+    // endpoint-state row (None) or after a macro/target switch is treated as unbound so TwoWay
+    // never deletes source originals.
     let resolved_src = synvero_storage::resolve_endpoint_identity(&job.source.path);
     let resolved_dst = synvero_storage::resolve_endpoint_identity(&job.target.path);
-    let root_changed = db
+    let baseline_trusted = db
         .get_job_endpoint_state(&job.id)?
-        .is_some_and(|(prev_s, prev_d)| prev_s != resolved_src || prev_d != resolved_dst);
-    let baseline = if root_changed {
-        BTreeMap::new()
-    } else {
+        .is_some_and(|(prev_s, prev_d)| prev_s == resolved_src && prev_d == resolved_dst);
+    let baseline = if baseline_trusted {
         db.load_baseline(&job.id)?
+    } else {
+        BTreeMap::new()
     };
     let plan = build_plan(job, &source_entries, &target_entries, &baseline);
     Ok(PlanContext {
@@ -637,12 +638,13 @@ fn execute_with_endpoints_inner(
         }
     }
 
-    // N11: Persist resolved source/target roots for this job (clearing stale baseline if roots switched).
+    // N11 & V07: Persist resolved source/target roots for this job, clearing any unbound legacy
+    // baseline (None) or stale baseline from a previous target before recording the new binding.
     let resolved_src = synvero_storage::resolve_endpoint_identity(&job.source.path);
     let resolved_dst = synvero_storage::resolve_endpoint_identity(&job.target.path);
-    if db
+    if !db
         .get_job_endpoint_state(&job.id)?
-        .is_some_and(|(ps, pd)| ps != resolved_src || pd != resolved_dst)
+        .is_some_and(|(ps, pd)| ps == resolved_src && pd == resolved_dst)
     {
         db.clear_job_baseline(&job.id)?;
     }
@@ -690,6 +692,8 @@ fn execute_with_endpoints_inner(
             let progress_clone = on_progress.clone();
             let run_id_ref = &run_id;
             let baseline_ref = &initial_baseline;
+            let source_entries_ref = &source_entries;
+            let target_entries_ref = &target_entries;
             scope.spawn(move || loop {
                 if cancel_clone
                     .as_ref()
@@ -712,6 +716,8 @@ fn execute_with_endpoints_inner(
                     target_ep,
                     db,
                     baseline_ref,
+                    source_entries_ref,
+                    target_entries_ref,
                     limiter_clone.as_ref(),
                     cancel_clone.as_ref(),
                     counters_ref,
@@ -849,6 +855,7 @@ fn verify_live_unchanged(
     relative_path: &str,
     expected_size: Option<u64>,
     expected_modified_ms: Option<i64>,
+    expected_hash: Option<&str>,
     tolerance_secs: u32,
 ) -> Result<(), StorageError> {
     let Some((live_sz, live_ms)) = ep.stat_file(relative_path)? else {
@@ -875,6 +882,19 @@ fn verify_live_unchanged(
             });
         }
     }
+    // V05: When a content hash was scanned (e.g. ContentHash mode or rename candidate),
+    // re-verify the live BLAKE3 hash before deleting or renaming so same-size/same-mtime edits are protected.
+    if let Some(exp_hash) = expected_hash {
+        let live_hash = compute_endpoint_blake3(ep, relative_path);
+        if live_hash.as_deref() != Some(exp_hash) {
+            return Err(StorageError::Io {
+                path: relative_path.to_string(),
+                source: std::io::Error::other(format!(
+                    "File '{relative_path}' content hash changed after scan; aborting destructive action to protect newer edit"
+                )),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -887,6 +907,7 @@ fn record_manifest_entry(
     run_id: &str,
     job: &JobConfig,
     side: &str,
+    side_ep: &dyn Endpoint,
     action: &str,
     relative_path: &str,
     rename_from: Option<String>,
@@ -896,6 +917,16 @@ fn record_manifest_entry(
     new_hash: Option<String>,
     prior_baseline: Option<&BaselineEntry>,
 ) {
+    // V10: Record exact size and BLAKE3 hash of any archived backup copy so Undo can verify
+    // archive integrity before replacing a live file.
+    let (archive_size, archive_hash) = match archive_path.as_deref() {
+        Some(arch_rel) => {
+            let sz = side_ep.stat_file(arch_rel).ok().flatten().map(|(s, _)| s);
+            let h = compute_endpoint_blake3(side_ep, arch_rel);
+            (sz, h)
+        }
+        None => (None, None),
+    };
     let entry = synvero_state::RunManifestEntry {
         id: 0,
         run_id: run_id.to_string(),
@@ -905,12 +936,15 @@ fn record_manifest_entry(
         relative_path: relative_path.to_string(),
         rename_from,
         archive_path,
+        archive_size,
+        archive_hash,
         new_size,
         new_modified_ms,
         new_hash,
         undone: false,
         source_root: synvero_storage::resolve_endpoint_identity(&job.source.path),
         target_root: synvero_storage::resolve_endpoint_identity(&job.target.path),
+        source_marker_id: job.source.expected_marker_id.clone(),
         target_marker_id: job.target.expected_marker_id.clone(),
         prior_baseline_size: prior_baseline.map(|b| b.size),
         prior_baseline_modified_ms: prior_baseline.map(|b| b.modified_ms),
@@ -933,6 +967,8 @@ fn execute_single_item(
     target_ep: &dyn Endpoint,
     db: &StateDb,
     initial_baseline: &BTreeMap<String, BaselineEntry>,
+    source_entries: &BTreeMap<String, FileEntry>,
+    target_entries: &BTreeMap<String, FileEntry>,
     limiter: Option<&Arc<BandwidthLimiter>>,
     cancel_flag: Option<&Arc<AtomicBool>>,
     counters: &Mutex<ExecutionCounters>,
@@ -969,6 +1005,7 @@ fn execute_single_item(
                         run_id,
                         job,
                         "target",
+                        target_ep,
                         if is_update { "update_target" } else { "copy_to_target" },
                         &item.relative_path,
                         None,
@@ -1011,13 +1048,17 @@ fn execute_single_item(
             }
         }
         ActionKind::DeleteFromTarget => {
+            let expected_hash = target_entries
+                .get(&item.relative_path)
+                .and_then(|e| e.hash.as_deref());
             let op = || -> Result<Option<String>, StorageError> {
-                // P1-22: Verify target file was not modified after scan before deleting.
+                // P1-22 & V05: Verify target file (size, mtime, and hash) was not modified after scan before deleting.
                 verify_live_unchanged(
                     target_ep,
                     &item.relative_path,
                     item.target_size,
                     item.target_modified_ms,
+                    expected_hash,
                     job.timestamp_tolerance_secs,
                 )?;
                 let archived_rel = target_ep
@@ -1035,6 +1076,7 @@ fn execute_single_item(
                         run_id,
                         job,
                         "target",
+                        target_ep,
                         "delete_from_target",
                         &item.relative_path,
                         None,
@@ -1090,6 +1132,7 @@ fn execute_single_item(
                         run_id,
                         job,
                         "source",
+                        source_ep,
                         if is_update { "update_source" } else { "copy_to_source" },
                         &item.relative_path,
                         None,
@@ -1133,7 +1176,22 @@ fn execute_single_item(
         }
         ActionKind::RenameOnTarget => {
             if let Some(from) = &item.from_relative_path {
-                let op = || target_ep.rename_file(from, &item.relative_path);
+                let old_entry = target_entries.get(from);
+                let op = || -> Result<(), StorageError> {
+                    // V04: Re-verify the old file on target was not modified after scan, and
+                    // rename atomically WITHOUT replacing any late file created at the new path.
+                    if let Some(old) = old_entry {
+                        verify_live_unchanged(
+                            target_ep,
+                            from,
+                            Some(old.size),
+                            Some(old.modified_ms),
+                            old.hash.as_deref(),
+                            job.timestamp_tolerance_secs,
+                        )?;
+                    }
+                    target_ep.rename_file_exclusive(from, &item.relative_path)
+                };
                 match run_with_retry(&job.transfer, cancel_flag, op) {
                     Ok(()) => {
                         let hash = compute_endpoint_blake3(source_ep, &item.relative_path);
@@ -1143,6 +1201,7 @@ fn execute_single_item(
                             run_id,
                             job,
                             "target",
+                            target_ep,
                             "rename_on_target",
                             &item.relative_path,
                             Some(from.clone()),
@@ -1187,13 +1246,17 @@ fn execute_single_item(
             }
         }
         ActionKind::DeleteFromSource => {
+            let expected_hash = source_entries
+                .get(&item.relative_path)
+                .and_then(|e| e.hash.as_deref());
             let op = || -> Result<Option<String>, StorageError> {
-                // P1-22: Verify source file was not modified after scan before deleting.
+                // P1-22 & V05: Verify source file (size, mtime, and hash) was not modified after scan before deleting.
                 verify_live_unchanged(
                     source_ep,
                     &item.relative_path,
                     item.source_size,
                     item.source_modified_ms,
+                    expected_hash,
                     job.timestamp_tolerance_secs,
                 )?;
                 let archived_rel = source_ep
@@ -1211,6 +1274,7 @@ fn execute_single_item(
                         run_id,
                         job,
                         "source",
+                        source_ep,
                         "delete_from_source",
                         &item.relative_path,
                         None,
@@ -1495,6 +1559,15 @@ fn transfer_file_with_options(
 ) -> Result<(u64, u64, i64, Option<String>), StorageError> {
     if job.symlink_policy == synvero_core::SymlinkPolicy::CopyLink {
         if let Some(link_target) = from.read_symlink(relative_path)? {
+            if !is_update && to.stat_file(relative_path)?.is_some() {
+                return Err(StorageError::Io {
+                    path: relative_path.to_string(),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        format!("Destination '{relative_path}' already exists; refusing to overwrite with symlink"),
+                    ),
+                });
+            }
             to.write_symlink(relative_path, &link_target)?;
             return Ok((0, 0, Utc::now().timestamp_millis(), None));
         }
@@ -1570,9 +1643,10 @@ fn transfer_file_with_options(
         }
     }
 
-    // R06 & N05: Pass expected_size so staged bytes are verified BEFORE publish, and use
-    // write_new_exclusive for AddOnly so a file created after scan is NEVER overwritten.
-    let exclusive_new = !is_update && job.mode == synvero_core::SyncMode::AddOnly;
+    // R06, N05 & V03: Pass expected_size so staged bytes are verified BEFORE publish, and use
+    // write_new_exclusive for EVERY brand-new file creation (`!is_update`) across all sync modes
+    // so a file created after scan is NEVER overwritten silently.
+    let exclusive_new = !is_update;
     let (bytes, modified_ms, hash_hex) = copy_between_to_path_verified(
         from,
         to,
